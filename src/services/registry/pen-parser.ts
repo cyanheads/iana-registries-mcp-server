@@ -37,17 +37,20 @@ function toEntry(number: number, line: string | undefined): PenEntry {
   };
 }
 
-/** Parses the PEN file. Throws `upstream_unreadable` when no record parses. */
+/** Parses a complete PEN file terminated by IANA's end marker. */
 export function parsePen(text: string, url: string): PenRegistry {
   const lines = text.split(/\r\n?|\n/);
   const updated = /\(last updated (\d{4}-\d{2}-\d{2})\)/.exec(text.slice(0, 2_000))?.[1];
   const start = lines.findIndex((line) => HEADER_END.test(line));
   if (start === -1) throw upstreamUnreadable(`${url} has no record header.`, { url });
+  const end = lines.findLastIndex((line) => line.trim() !== '');
+  if (lines[end]?.trimEnd() !== 'End of Document')
+    throw upstreamUnreadable(`${url} has no terminal End of Document marker.`, { url });
 
   const entries: PenEntry[] = [];
   let number: number | undefined;
   let organization: string | undefined;
-  for (const line of lines.slice(start + 1)) {
+  for (const line of lines.slice(start + 1, end)) {
     if (NUMBER_LINE.test(line)) {
       if (number !== undefined) entries.push(toEntry(number, organization));
       number = Number(line);

@@ -19,7 +19,10 @@ import {
   LANGUAGE_EXTENSIONS_URL,
   LANGUAGE_REGISTRY_URL,
 } from '@/services/registry/registry-store.js';
-import { LANGUAGE_EXTENSIONS_TEXT } from '../fixtures/language-registry.js';
+import {
+  LANGUAGE_EXTENSIONS_TEXT,
+  withLanguageRegistryRecords,
+} from '../fixtures/language-registry.js';
 import {
   jar,
   LANGUAGE_TAG_EMAIL,
@@ -61,7 +64,7 @@ afterEach(() => {
 function boot(text = LANGUAGE_TAGS_TEXT) {
   const s = setupTools();
   s.serve({
-    [LANGUAGE_REGISTRY_URL]: () => textResponse(text),
+    [LANGUAGE_REGISTRY_URL]: () => textResponse(withLanguageRegistryRecords(text)),
     [LANGUAGE_EXTENSIONS_URL]: () => textResponse(LANGUAGE_EXTENSIONS_TEXT),
   });
   return s;
@@ -781,7 +784,7 @@ describe('iana_lookup_language_tag: description mode', () => {
       truncated: true,
       next_offset: 3,
       notice:
-        'Showing 3 of 9 matching records; pass offset 3 for the next page, raise limit (max 100), or add words to description or set subtag_type to narrow.',
+        'Showing 3 of 9 matching records; pass offset 3 for the next page, raise limit (max 4000), or add words to description or set subtag_type to narrow.',
     });
     expect(out.text).toContain(String(out.structured.notice));
   });
@@ -926,7 +929,7 @@ describe('iana_lookup_language_tag: input validation', () => {
     ['a description over 100 characters', { description: 'a'.repeat(101) }],
     ['an unknown subtag_type', { description: 'german', subtag_type: 'dialect' }],
     ['limit 0', { description: 'german', limit: 0 }],
-    ['limit above 1,000,000', { description: 'german', limit: 1_000_001 }],
+    ['unsafe integer limit', { description: 'german', limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { description: 'german', limit: 'many' }],
     ['a negative offset', { description: 'german', offset: -1 }],
   ])('rejects %s as invalid arguments, before any fetch', async (_label, input) => {
@@ -1178,12 +1181,17 @@ describeFailureContract({
   definition: lookupLanguageTag,
   input: { tag: 'en' },
   url: LANGUAGE_REGISTRY_URL,
-  ok: () => textResponse(LANGUAGE_TAGS_TEXT),
+  ok: () => textResponse(withLanguageRegistryRecords(LANGUAGE_TAGS_TEXT)),
   reason: 'upstream_unreadable',
   recovery:
     'The IANA language subtag registry could not be read; retry iana_lookup_language_tag shortly.',
   unreadable: [
     { label: 'an HTML page served as 200', attempts: 1, response: () => htmlResponse('<html/>') },
+    {
+      label: 'a partial record jar with one usable language',
+      attempts: 3,
+      response: () => textResponse(jar(['Type: language\nSubtag: en\nDescription: English'])),
+    },
     {
       label: 'a text body with no records',
       attempts: 3,

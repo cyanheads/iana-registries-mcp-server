@@ -86,6 +86,16 @@ Description: No type is skipped
 /** The same registry with CRLF line endings. */
 export const LANGUAGE_REGISTRY_CRLF = LANGUAGE_REGISTRY_TEXT.replace(/\n/g, '\r\n');
 
+/** Pads a focused fixture with private-use language tags without descriptions to search. */
+export function withLanguageRegistryRecords(text: string, count = 7_000): string {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const extra = Array.from(
+    { length: count },
+    (_, index) => `%%${eol}Type: redundant${eol}Tag: qaa-${index.toString(36).padStart(5, '0')}`,
+  );
+  return [text.trimEnd(), ...extra, ''].join(eol);
+}
+
 /** Live-derived extension records with invented contacts that must be discarded. */
 export const LANGUAGE_EXTENSIONS_TEXT = `File-Date: 2014-04-02
 %%

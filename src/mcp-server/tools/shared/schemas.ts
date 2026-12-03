@@ -7,7 +7,21 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { createCounter } from '@cyanheads/mcp-ts-core/utils';
+import { getIanaConfig } from '@/config/iana-config.js';
 import { normalizeForSearch } from '@/services/registry/search-text.js';
+
+const widenedInputs = createCounter(
+  'mcp.iana.input.widened',
+  'Accepted input values normalized from a spelling absent from the legacy schema',
+  '{input}',
+);
+
+function normalizeBlank(value: unknown, normalize: (trimmed: string) => unknown) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : normalize(trimmed);
+}
 
 /**
  * Wraps an optional input so a blank or whitespace-only string parses as unset.
@@ -18,16 +32,56 @@ export function blankAsUnset<T extends z.ZodType>(
   schema: T,
   normalize: (trimmed: string) => unknown = (trimmed) => trimmed,
 ) {
-  return z.preprocess((value) => {
-    if (typeof value !== 'string') return value;
-    const trimmed = value.trim();
-    return trimmed === '' ? undefined : normalize(trimmed);
-  }, schema);
+  return z.preprocess((value) => normalizeBlank(value, normalize), schema);
 }
 
-/** Digit strings (`"443"`) become numbers; anything else reaches the integer check unchanged. */
-export function digitsToNumber(trimmed: string): unknown {
-  return /^\d{1,15}$/.test(trimmed) ? Number(trimmed) : trimmed;
+/** The raw wire description may differ from the validated normalized value. */
+export function normalizedInput<T extends z.ZodType>(
+  schema: T,
+  normalize: (value: unknown) => unknown,
+  raw: Record<string, unknown>,
+) {
+  if (!getIanaConfig().widenInputSchemas) return z.preprocess(normalize, schema);
+  return z
+    .preprocess((value) => {
+      const normalized = normalize(value);
+      if (
+        value !== undefined &&
+        !Object.is(value, normalized) &&
+        !schema.safeParse(value).success &&
+        schema.safeParse(normalized).success
+      ) {
+        widenedInputs.add(1);
+      }
+      return normalized;
+    }, schema)
+    .meta(raw);
+}
+
+/** Optional text with a raw pattern matching its accepted whitespace and spelling. */
+export function rawStringInput<T extends z.ZodType>(
+  schema: T,
+  pattern: RegExp,
+  normalize: (trimmed: string) => unknown = (trimmed) => trimmed,
+) {
+  return normalizedInput(schema, (value) => normalizeBlank(value, normalize), {
+    pattern: pattern.source,
+    minLength: undefined,
+    maxLength: undefined,
+  });
+}
+
+/** Accepts a number or its decimal spelling. Empty form fields retain the schema default. */
+export function integerInput<T extends z.ZodType<number | undefined>>(schema: T, digits = 15) {
+  const numeral = `\\d{1,${digits}}`;
+  const decimal = new RegExp(`^${numeral}$`);
+  const rawPattern = `^\\s*(?:${numeral}\\s*)?$`;
+  return normalizedInput(
+    schema,
+    (value) =>
+      normalizeBlank(value, (trimmed) => (decimal.test(trimmed) ? Number(trimmed) : trimmed)),
+    { type: undefined, anyOf: [{ type: 'integer' }, { type: 'string', pattern: rawPattern }] },
+  );
 }
 
 /**
@@ -48,13 +102,21 @@ export function searchWords() {
     );
 }
 
-/** A requested `limit`, accepted up to one million and clamped by the handler. */
+/** An optional token search accepts a blank form value or two to 100 trimmed characters. */
+export function optionalSearchInput() {
+  return rawStringInput(searchWords().optional(), /^\s*(?:\S[\s\S]{0,98}\S\s*)?$/);
+}
+
+/** A requested result limit, clamped by default or validated against the cap in strict mode. */
 export function limitInput(max: number, fallback: number) {
-  return blankAsUnset(
-    z.number().int().min(1).max(1_000_000).default(fallback),
-    digitsToNumber,
-  ).describe(
-    `Requested maximum results, 1–1,000,000; values above ${max} are clamped to ${max} and disclosed as requested_limit and effective_limit. Default ${fallback}.`,
+  const { clampLimits } = getIanaConfig();
+  const limit = z.number().int().min(1);
+  const input = integerInput((clampLimits ? limit : limit.max(max)).default(fallback), 16);
+  const advertised = clampLimits ? input.meta({ ...input.meta(), maximum: undefined }) : input;
+  return advertised.describe(
+    clampLimits
+      ? `Requested maximum results as a positive safe integer. Values above ${max} are clamped to ${max} and disclosed as requested_limit and effective_limit. Default ${fallback}.`
+      : `Maximum results, 1–${max}. Default ${fallback}.`,
   );
 }
 
@@ -65,7 +127,7 @@ export function limitInput(max: number, fallback: number) {
  */
 export function offsetInput(mode?: string) {
   const matches = mode ? `${mode} matches` : 'matches';
-  return blankAsUnset(z.number().int().min(0).default(0), digitsToNumber).describe(
+  return integerInput(z.number().int().min(0).default(0)).describe(
     `Number of ${matches} to skip; pass the next_offset of the previous response to get the next page. Default 0.`,
   );
 }

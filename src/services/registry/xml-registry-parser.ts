@@ -21,6 +21,7 @@ import type {
   RegistryTable,
   XmlRegistry,
 } from './types.js';
+import { hasClosedRegistryDocument } from './xml-document-closure.js';
 
 /** A `preserveOrder` node: `{ tag: children, ':@': attributes }` or `{ '#text': text }`. */
 type XNode = Record<string, unknown>;
@@ -35,6 +36,7 @@ const DROPPED = new Set(['people', 'expert', 'assignee', 'contact']);
 
 /** Block-level mixed-content elements, rendered on their own lines. */
 const BLOCKS = new Set(['list', 'li']);
+const LINE_BREAK = Symbol('line break');
 
 /**
  * `htmlEntities` turns on numeric character references (`&#233;` → `é`); the five
@@ -82,8 +84,21 @@ function cleanText(raw: string): string {
     .join('\n');
 }
 
-/** Prose fragments, record note anchors, literal artwork, and paragraph boundaries. */
-type TextPiece = string | { anchor: string } | { literal: string } | null;
+interface Citation {
+  id: string;
+  label: string;
+  section: string | undefined;
+  style: string | undefined;
+}
+
+/** Prose fragments, RFC citations, note anchors, artwork, and paragraph boundaries. */
+type TextPiece =
+  | string
+  | { citation: Citation }
+  | { anchor: string }
+  | { literal: string }
+  | typeof LINE_BREAK
+  | null;
 
 interface TextContext {
   recordField?: true;
@@ -100,18 +115,23 @@ function collect(nodes: readonly XNode[], out: TextPiece[], context?: TextContex
     }
     if (tag === 'xref') {
       const label = flatten(childrenOf(node, tag));
-      const ref = parseReference(attrsOf(node), label);
+      const attrs = attrsOf(node);
+      const ref = parseReference(attrs, label);
       if (!ref) continue;
       if (ref.type === 'registry') context?.registryTarget?.(ref.id);
       if (ref.type === 'note' && context?.recordField && (!label || label === ref.id)) {
         out.push({ anchor: ref.id });
+      } else if (ref.type === 'rfc' && context?.recordField) {
+        out.push({
+          citation: { id: ref.id, section: ref.section, label, style: attrs['label-format'] },
+        });
       } else {
         out.push(inlineXref(ref, label));
       }
       continue;
     }
     if (tag === 'br') {
-      out.push('\n');
+      out.push(LINE_BREAK);
       continue;
     }
     if (tag === 'artwork') {
@@ -130,9 +150,9 @@ function collect(nodes: readonly XNode[], out: TextPiece[], context?: TextContex
       continue;
     }
     const block = BLOCKS.has(tag);
-    if (block) out.push('\n');
+    if (block) out.push(LINE_BREAK);
     collect(childrenOf(node, tag), out, context);
-    if (block) out.push('\n');
+    if (block) out.push(LINE_BREAK);
   }
 }
 
@@ -148,11 +168,31 @@ function flatten(nodes: readonly XNode[], context?: TextContext): string {
 
 function pieceText(piece: TextPiece): string | undefined {
   if (typeof piece === 'string') return piece;
+  if (piece === LINE_BREAK) return '\n';
   if (piece && 'literal' in piece) return piece.literal;
-  return piece?.anchor;
+  if (piece && 'anchor' in piece) return piece.anchor;
+  if (piece && 'citation' in piece) return piece.citation.label || piece.citation.id;
+  return;
 }
 
-function renderPieces(pieces: readonly TextPiece[], legacyAnchors = false): string {
+function citationOf(piece: TextPiece | undefined): Citation | undefined {
+  return piece && typeof piece === 'object' && 'citation' in piece ? piece.citation : undefined;
+}
+
+function renderCitation(citation: Citation, sections: string[]): string {
+  if (citation.label || sections.length === 0) return citation.label || citation.id;
+  const list = sections.join(', ');
+  if (citation.style === 'bare') return list;
+  const locator = `${sections.length === 1 ? 'Section' : 'Sections'} ${list}`;
+  if (citation.style === 'of') return `${locator} of ${citation.id}`;
+  if (citation.style === 'parens') return `${citation.id} (${locator})`;
+  return `${citation.id}, ${locator}`;
+}
+
+function renderPieces(
+  pieces: readonly TextPiece[],
+  mode: 'display' | 'previous' | 'legacy' = 'display',
+): string {
   const blocks: string[] = [];
   let prose: string[] = [];
   const flush = () => {
@@ -160,12 +200,43 @@ function renderPieces(pieces: readonly TextPiece[], legacyAnchors = false): stri
     if (text) blocks.push(text);
     prose = [];
   };
-  for (const part of pieces) {
+  for (let index = 0; index < pieces.length; index++) {
+    const part = pieces[index];
     if (typeof part === 'string') prose.push(part);
-    else if (part && 'anchor' in part) prose.push(legacyAnchors ? part.anchor : `[${part.anchor}]`);
-    else {
+    else if (part === LINE_BREAK) prose.push('\n');
+    else if (part && 'anchor' in part)
+      prose.push(mode === 'legacy' ? part.anchor : `[${part.anchor}]`);
+    else if (part && 'citation' in part) {
+      const { citation } = part;
+      if (mode !== 'display') {
+        prose.push(citation.label || citation.id);
+        continue;
+      }
+      const previous = citationOf(pieces[index - 1]);
+      if (previous && (previous.section || citation.section)) prose.push(', ');
+      const sections = citation.section ? [citation.section] : [];
+      // Adjacent bare locators of the same document inherit the citation's label format.
+      if (citation.section && !citation.label && citation.style !== 'bare') {
+        for (let following = index + 1; following < pieces.length; following++) {
+          const next = pieces[following];
+          if (typeof next === 'string' && !next.trim()) continue;
+          const bare = citationOf(next);
+          if (
+            !bare ||
+            bare.id !== citation.id ||
+            bare.style !== 'bare' ||
+            !bare.section ||
+            bare.label
+          )
+            break;
+          sections.push(bare.section);
+          index = following;
+        }
+      }
+      prose.push(renderCitation(citation, sections));
+    } else {
       flush();
-      if (part?.literal) blocks.push(part.literal);
+      if (part && 'literal' in part && part.literal) blocks.push(part.literal);
     }
   }
   flush();
@@ -175,9 +246,10 @@ function renderPieces(pieces: readonly TextPiece[], legacyAnchors = false): stri
 const RECORD_FIELD_CONTEXT: TextContext = { recordField: true };
 
 interface MarkedField {
-  bare: string;
+  alternatives: string[];
   display: string;
   legacy: string;
+  previous: string;
 }
 
 /** Keep each cell's old spelling and remove only structurally trailing note anchors. */
@@ -185,17 +257,29 @@ function recordField(nodes: readonly XNode[]): string | MarkedField {
   const pieces: TextPiece[] = [];
   collect(nodes, pieces, RECORD_FIELD_CONTEXT);
   const display = renderPieces(pieces);
+  const previous = pieces.some(citationOf) ? renderPieces(pieces, 'previous') : display;
   const lastAnchor = pieces.findLastIndex(
     (piece) => piece !== null && typeof piece === 'object' && 'anchor' in piece,
   );
-  if (lastAnchor < 0) return display;
+  if (lastAnchor < 0)
+    return display === previous
+      ? display
+      : { display, previous, legacy: previous, alternatives: [] };
   const lastText = pieces.findLastIndex((piece) =>
-    typeof piece === 'string' ? !!piece.trim() : piece !== null && 'literal' in piece,
+    typeof piece === 'string'
+      ? !!piece.trim()
+      : piece !== null && piece !== LINE_BREAK && !('anchor' in piece),
   );
+  const alternatives: string[] = [];
+  if (lastText < lastAnchor) {
+    const bare = pieces.slice(0, lastText + 1);
+    alternatives.push(renderPieces(bare, 'previous'), renderPieces(bare));
+  }
   return {
     display,
-    legacy: renderPieces(pieces, true),
-    bare: lastText < lastAnchor ? renderPieces(pieces.slice(0, lastText + 1)) : display,
+    legacy: renderPieces(pieces, 'legacy'),
+    alternatives,
+    previous,
   };
 }
 
@@ -335,7 +419,9 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
   const fieldAttributes = new Map<string, Record<string, string>>();
   const references: Reference[] = [];
   let templateReferences: Reference[] | undefined;
-  let alternatives: Map<string, { legacy: string; occurrences: string[] }> | undefined;
+  let alternatives:
+    | Map<string, { legacy: string; previous: string; occurrences: string[] }>
+    | undefined;
 
   for (const child of childrenOf(node, 'record')) {
     const tag = tagOf(child);
@@ -354,13 +440,19 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
       alternatives ??= new Map();
       const existing = alternatives.get(tag);
       const legacy = typeof cell === 'string' ? cell : cell.legacy;
-      const values = typeof cell === 'string' ? [cell] : [cell.display, cell.legacy, cell.bare];
+      const prior = typeof cell === 'string' ? cell : cell.previous;
+      const values =
+        typeof cell === 'string'
+          ? [cell]
+          : [cell.display, cell.legacy, cell.previous, ...cell.alternatives];
       if (existing) {
         existing.legacy += `\n${legacy}`;
+        existing.previous += `\n${prior}`;
         existing.occurrences.push(...values);
       } else {
         alternatives.set(tag, {
           legacy: previous === undefined ? legacy : `${previous}\n${legacy}`,
+          previous: previous === undefined ? prior : `${previous}\n${prior}`,
           occurrences: previous === undefined ? values : [previous, ...values],
         });
       }
@@ -399,8 +491,10 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
       }
       const scrub = tag === valueField ? (entry: string) => entry : scrubEmails;
       const legacy = scrub(other.legacy);
+      const previous = scrub(other.previous);
       searchFields.push(legacy);
-      const values = new Set([legacy, ...other.occurrences.map(scrub)]);
+      if (previous !== text) searchFields.push(text);
+      const values = new Set([legacy, previous, ...other.occurrences.map(scrub)]);
       values.delete(text);
       values.delete('');
       if (values.size > 0) {
@@ -584,23 +678,8 @@ function holdsRecord(node: XNode): boolean {
   return tag === 'record' || childrenOf(node, tag).some(holdsRecord);
 }
 
-/** The root's closing tag, then only whitespace. */
-const ROOT_CLOSED = /<\/registry\s*>\s*$/;
-
-/**
- * Accepts a file with no records only when nothing points at a broken read. The
- * parser is lenient: it reads a cut-off body as a titled registry, and an
- * unclosed element swallows the records after it. So the body must end with
- * the root's closing tag, the root must carry a title, and no `<record>` may
- * sit anywhere in the tree.
- */
-function assertRecordless(xml: string, url: string, root: RegistryTable, rootNode: XNode): void {
-  if (!ROOT_CLOSED.test(xml)) {
-    throw upstreamUnreadable(
-      `${url} parsed to zero records and does not end with its </registry> closing tag.`,
-      { url },
-    );
-  }
+/** A recordless file carries a title and has no stranded record elements. */
+function assertRecordless(url: string, root: RegistryTable, rootNode: XNode): void {
   if (!root.title) {
     throw upstreamUnreadable(`${url} parsed to zero records and has no registry title.`, { url });
   }
@@ -629,6 +708,11 @@ export function parseXmlRegistry(xml: string, url: string): XmlRegistry {
   }
   const rootNode = document.find((node) => tagOf(node) === 'registry');
   if (!rootNode) throw upstreamUnreadable(`${url} has no <registry> root element.`, { url });
+  if (!hasClosedRegistryDocument(xml)) {
+    throw upstreamUnreadable(`${url} is not well-formed XML around its registry closing tag.`, {
+      url,
+    });
+  }
 
   const walk: TableWalk = { nested: [], rootId: attrsOf(rootNode).id ?? '' };
   const root = parseTable(rootNode, walk, { isRoot: true });
@@ -636,7 +720,7 @@ export function parseXmlRegistry(xml: string, url: string): XmlRegistry {
     (sum, table) => sum + table.records.length,
     root.records.length,
   );
-  if (recordCount === 0) assertRecordless(xml, url, root, rootNode);
+  if (recordCount === 0) assertRecordless(url, root, rootNode);
 
   return {
     id: root.id,

@@ -194,17 +194,19 @@ describe('iana_search_registries: limit and miss', () => {
       cap: 3,
       truncated: true,
       next_offset: 3,
-      notice: `Showing 3 of ${SEARCH_ENTRIES.length} matching registries; pass offset 3 for the next page, raise limit (max 50), or add words to query to narrow.`,
+      notice: `Showing 3 of ${SEARCH_ENTRIES.length} matching registries; pass offset 3 for the next page, raise limit (max 1500), or add words to query to narrow.`,
     });
     expect(out.text).toContain('Showing 3 of 8 matching registries');
     expect(out.text).toContain('**next_offset:** 3');
   });
 
-  it('applies the default cap of 15, a digit-string limit, and the maximum of 50', async () => {
+  it('applies the default cap of 15, a digit-string limit, and the maximum of 1500', async () => {
     boot();
     expect((await call({ query: 'cipher' })).structured).toMatchObject({ cap: 15 });
     expect((await call({ query: 'cipher', limit: '5' })).structured).toMatchObject({ cap: 5 });
-    expect((await call({ query: 'cipher', limit: 50 })).structured).toMatchObject({ cap: 50 });
+    expect((await call({ query: 'cipher', limit: 1_500 })).structured).toMatchObject({
+      cap: 1_500,
+    });
   });
 
   it('reads a blank limit as unset', async () => {
@@ -261,7 +263,7 @@ describe('iana_search_registries: offset paging', () => {
       truncated: true,
       next_offset: 6,
       notice:
-        'Showing 4–6 of 8 matching registries; pass offset 6 for the next page, raise limit (max 50), or add words to query to narrow.',
+        'Showing 4–6 of 8 matching registries; pass offset 6 for the next page, raise limit (max 1500), or add words to query to narrow.',
     });
     expect(last.structured).toMatchObject({ totalCount: 8, shown: 2, truncated: false });
     expect(last.structured).not.toHaveProperty('next_offset');
@@ -270,21 +272,22 @@ describe('iana_search_registries: offset paging', () => {
 
   it('at the maximum limit names the next offset and drops "raise limit"', async () => {
     boot(indexHtmlWith(500, 2_000));
-    const out = await call({ query: 'category', limit: 50 });
-    expect(rows(out)).toHaveLength(50);
+    const out = await call({ query: 'category', limit: 1_500 });
+    expect(rows(out)).toHaveLength(1_500);
     expect(out.structured).toMatchObject({
       totalCount: 2_000,
-      shown: 50,
-      cap: 50,
+      shown: 1_500,
+      cap: 1_500,
       truncated: true,
-      next_offset: 50,
+      next_offset: 1_500,
       notice:
-        'Showing 50 of 2000 matching registries; pass offset 50 for the next page, or add words to query to narrow.',
+        'Showing 1500 of 2000 matching registries; pass offset 1500 for the next page, or add words to query to narrow.',
     });
     expect(out.structured.notice).not.toContain('raise limit');
-    const next = await call({ query: 'category', limit: 50, offset: 50 });
-    expect(rows(next)[0]?.title).toBe('R 50');
-    expect(next.structured).toMatchObject({ next_offset: 100 });
+    const next = await call({ query: 'category', limit: 1_500, offset: 1_500 });
+    expect(rows(next)[0]?.title).toBe('R 1500');
+    expect(next.structured).toMatchObject({ shown: 500, truncated: false });
+    expect(next.structured).not.toHaveProperty('next_offset');
   });
 
   it('returns an empty page with the total for an offset past the end, not an error', async () => {
@@ -512,7 +515,7 @@ describe('iana_search_registries: input validation', () => {
     ['a one-character query', { query: 'a' }],
     ['a query over 100 characters', { query: 'a'.repeat(101) }],
     ['limit 0', { query: 'cipher', limit: 0 }],
-    ['limit above 1,000,000', { query: 'cipher', limit: 1_000_001 }],
+    ['unsafe integer limit', { query: 'cipher', limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a fractional limit', { query: 'cipher', limit: 1.5 }],
     ['a non-numeric limit', { query: 'cipher', limit: 'many' }],
     ['a negative offset', { query: 'cipher', offset: -1 }],

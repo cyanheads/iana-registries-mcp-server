@@ -69,6 +69,20 @@ const brief = (out: Out) =>
   );
 
 describe('iana_lookup_port: port mode', () => {
+  it('keeps whole-token keyword hits ahead of service-name extensions even past the last row', async () => {
+    boot(
+      portsXml(
+        portRecord({ name: 'http', protocol: 'tcp', number: '80' }) +
+          portRecord({ name: 'https', protocol: 'tcp', number: '443' }),
+      ),
+    );
+    expect(brief(await call({ keyword: 'http' }))).toEqual(['http/tcp@80']);
+    const past = await call({ keyword: 'http', offset: 1 });
+    expect(past.structured).toMatchObject({ totalCount: 1, found: true, assignments: [] });
+    expect(past.text).toContain('Offset 1 is past the 1 matching rows');
+    expect(past.text).not.toContain('prefix');
+  });
+
   it('bases keyword found on all filtered matches including after the page ends', async () => {
     boot(
       portsXml(
@@ -266,7 +280,7 @@ describe('iana_lookup_port: port mode', () => {
       shown: 2,
       cap: 2,
       truncated: true,
-      notice: 'Showing 2 of 5 rows for port 443; raise limit (max 100) to see the rest.',
+      notice: 'Showing 2 of 5 rows for port 443; raise limit (max 5000) to see the rest.',
     });
   });
 
@@ -490,7 +504,7 @@ describe('iana_lookup_port: service mode', () => {
       cap: 2,
       truncated: true,
       notice:
-        'Showing 2 of 4 rows for service example-multi; raise limit (max 100) to see the rest.',
+        'Showing 2 of 4 rows for service example-multi; raise limit (max 5000) to see the rest.',
     });
   });
 
@@ -563,7 +577,7 @@ describe('iana_lookup_port: keyword mode', () => {
       truncated: true,
       next_offset: 1,
       notice:
-        'Showing 1 of 4 matching rows; pass offset 1 for the next page, raise limit (max 100), or add words to keyword to narrow.',
+        'Showing 1 of 4 matching rows; pass offset 1 for the next page, raise limit (max 5000), or add words to keyword to narrow.',
     });
   });
 
@@ -622,6 +636,63 @@ describe('iana_lookup_port: keyword mode', () => {
   });
 });
 
+describe('iana_lookup_port: service-name prefix discovery', () => {
+  it('returns matching port rows and a notice in both surfaces, with normal paging', async () => {
+    boot();
+    const first = await call({ keyword: 'postgres', limit: 1 });
+    expect(brief(first)).toEqual(['postgresql/tcp@5432']);
+    expect(first.structured).toMatchObject({ totalCount: 2, next_offset: 1, truncated: true });
+    expect(first.structured.notice).toContain('No whole-word match for "postgres"');
+    expect(first.structured.notice).toContain('2 total');
+    expect(missingFromText(first.structured, first.text)).toEqual([]);
+    const second = await call({ keyword: 'postgres', limit: 1, offset: 1 });
+    expect(brief(second)).toEqual(['postgresql/udp@5432']);
+    expect(second.structured).toMatchObject({ totalCount: 2, truncated: false });
+    expect(second.structured).not.toHaveProperty('next_offset');
+    expect(second.text).toContain(String(second.structured.notice));
+    const past = await call({ keyword: 'postgres', offset: 2 });
+    expect(past.structured).toMatchObject({ totalCount: 2, assignments: [], found: true });
+    expect(past.text).toContain('Offset 2 is past the 2 matching rows');
+  });
+
+  it('retries after the transport filter and matches all eligible query tokens in names only', async () => {
+    boot(
+      portsXml(
+        [
+          portRecord({ name: 'ftp-bac', protocol: 'tcp', number: '11' }),
+          portRecord({ name: 'ftp-backup', protocol: 'udp', number: '20' }),
+          portRecord({ name: 'ftp', protocol: 'udp', number: '21', description: 'Backup' }),
+          portRecord({ name: 'backup', protocol: 'udp', number: '22' }),
+        ].join(''),
+      ),
+    );
+    const out = await call({ keyword: 'bac ftp', transport: 'udp' });
+    expect(brief(out)).toEqual(['ftp-backup/udp@20']);
+    expect(out.structured).toMatchObject({ totalCount: 1 });
+    const short = await call({ keyword: 'ba ftp', transport: 'udp' });
+    expect(short.structured).toMatchObject({ found: false, totalCount: 0 });
+    expect(short.text).toContain('No assignment matched');
+  });
+
+  it('suggests five distinct names alphabetically without changing an exact miss', async () => {
+    boot(
+      portsXml(
+        [...['foo-f', 'foo-b', 'foo-d', 'Foo-E', 'foo-a', 'foo-c', 'FOO-A'], 'prefix-foo']
+          .map((name, index) => portRecord({ name, protocol: 'tcp', number: String(index + 1) }))
+          .join(''),
+      ),
+    );
+    const out = await call({ service: 'FOO' });
+    expect(out.structured).toMatchObject({ found: false, assignments: [], totalCount: 0 });
+    expect(out.structured.notice).toContain('foo-a, foo-b, foo-c, foo-d, Foo-E (6 total)');
+    expect(out.text).toContain(String(out.structured.notice));
+    expect(out.text).not.toContain('foo-f');
+    expect(out.text).not.toContain('prefix-foo');
+    expect((await call({ service: 'fo' })).text).not.toContain('foo-a');
+    expect((await call({ service: 'foo-a', transport: 'udp' })).text).not.toContain('foo-b');
+  });
+});
+
 describe('iana_lookup_port: input validation', () => {
   it.each([
     ['a port above 65535', { port: 65536 }],
@@ -635,7 +706,7 @@ describe('iana_lookup_port: input validation', () => {
     ['a keyword over 100 characters', { keyword: 'a'.repeat(101) }],
     ['an unknown transport', { port: 22, transport: 'icmp' }],
     ['limit 0', { port: 22, limit: 0 }],
-    ['limit above 1,000,000', { port: 22, limit: 1_000_001 }],
+    ['unsafe integer limit', { port: 22, limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { port: 22, limit: 'many' }],
     ['a negative offset', { keyword: 'time', offset: -1 }],
     ['a fractional offset', { keyword: 'time', offset: 0.5 }],

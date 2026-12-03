@@ -22,7 +22,7 @@ import {
 import { type CallBudget, startCallBudget } from '@/services/upstream/call-budget.js';
 import { DATATRACKER_CALL_REQUESTS } from '@/services/upstream/upstream-client.js';
 import { inline, url } from '../shared/markdown.js';
-import { blankAsUnset, digitsToNumber } from '../shared/schemas.js';
+import { integerInput, normalizedInput } from '../shared/schemas.js';
 
 /** Most ids one call resolves. */
 const MAX_IDS = 10;
@@ -519,30 +519,35 @@ function groupText(group: z.infer<typeof GroupSchema>): string {
   return `${inline(group.acronym)} (${inline(group.name)}, ${inline(group.type)})`;
 }
 
+const documentIdDescription =
+  'One RFC number ("RFC 9110", "9110"), draft name (also I-D.<name>), series number ("BCP 14"), RFC or draft file name, RFC DOI (bare, doi:, or https://doi.org/), RFC Editor errata URL, or a URL of a form the tool description lists. Balanced citation brackets and a trailing ", Section 15.5.5" are accepted; sections are ignored with a notice because only document status is returned. A URL\'s query and fragment are dropped before this 200-character limit applies.';
+
 export const getRfcStatus = tool('iana_get_rfc_status', {
   title: 'Get RFC, Internet-Draft, and series status',
   description: `Get the current status of up to ten distinct RFCs, Internet-Drafts, or BCP/STD/FYI series per page from up to 1,000 input items. Canonical aliases resolve once. When more remain, deferred_ids previews the next ten, deferred_count counts the whole remainder, and next_ids_offset continues the same original ids. Retry failed ids separately. Accepts "RFC 9110", "rfc9110", "9110", draft names with or without a revision suffix ("draft-ietf-httpbis-semantics-19"), series numbers ("BCP 14"), RFC and draft file names ("rfc9110.txt"), the URL of an RFC or draft on datatracker.ietf.org, tools.ietf.org, or ietf.org or of an RFC on rfc-editor.org, and a series URL at rfc-editor.org/info/ or datatracker.ietf.org/doc/ ("https://datatracker.ietf.org/doc/bcp14/"). RFCs return current and as-published status, stream, working group, obsoletes/obsoleted-by and updates/updated-by relations, the series they belong to, and the errata page; drafts return their state, IESG state, intended status, expiry, the document that replaced them, and the RFC they became; a series returns its member RFCs. Unknown ids return found: false. A call makes at most ${DATATRACKER_CALL_REQUESTS} Datatracker requests, retries included (an RFC or a series needs one, plus one per call for the RFCs' series; a draft three, or four with a revision suffix): each id is taken in request order if its requests still fit, and the others come back in failed with reason request_limit, to pass in another call.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    ids: z
-      .preprocess(
-        splitIds,
-        z
-          .array(
-            z
-              .string()
-              .max(200)
-              .describe(
-                'One RFC number ("RFC 9110", "9110"), draft name (also I-D.<name>), series number ("BCP 14"), RFC or draft file name, RFC DOI (bare, doi:, or https://doi.org/), RFC Editor errata URL, or a URL of a form the tool description lists. Balanced citation brackets and a trailing ", Section 15.5.5" are accepted; sections are ignored with a notice because only document status is returned. A URL\'s query and fragment are dropped before this 200-character limit applies.',
-              ),
-          )
-          .min(1)
-          .max(MAX_INPUT_IDS),
-      )
-      .describe(
-        'Up to 1,000 normalized nonblank RFC, Internet-Draft, or series items; aliases are canonically deduplicated before selecting ten distinct ids. One comma-, semicolon-, or newline-separated string is also accepted. Resubmit the same ids with next_ids_offset as ids_offset to continue.',
-      ),
-    ids_offset: blankAsUnset(z.number().int().min(0).default(0), digitsToNumber).describe(
+    ids: normalizedInput(
+      z.array(z.string().max(200).describe(documentIdDescription)).min(1).max(MAX_INPUT_IDS),
+      splitIds,
+      {
+        type: undefined,
+        items: undefined,
+        minItems: undefined,
+        maxItems: undefined,
+        anyOf: [
+          {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string', description: documentIdDescription },
+          },
+          { type: 'string' },
+        ],
+      },
+    ).describe(
+      'Up to 1,000 normalized nonblank RFC, Internet-Draft, or series items; aliases are canonically deduplicated before selecting ten distinct ids. One comma-, semicolon-, or newline-separated string is also accepted. Resubmit the same ids with next_ids_offset as ids_offset to continue.',
+    ),
+    ids_offset: integerInput(z.number().int().min(0).default(0)).describe(
       'Number of canonically distinct ids to skip, default 0. Pass next_ids_offset with the same original ids to continue; retry failed ids separately.',
     ),
   }),

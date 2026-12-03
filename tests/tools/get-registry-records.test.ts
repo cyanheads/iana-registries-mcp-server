@@ -18,7 +18,7 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { decodeCursor, encodeCursor, requestContextService } from '@cyanheads/mcp-ts-core/utils';
+import { decodeCursor, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRegistryRecords } from '@/mcp-server/tools/definitions/get-registry-records.tool.js';
 import { searchRegistries } from '@/mcp-server/tools/definitions/search-registries.tool.js';
@@ -88,19 +88,85 @@ function boot(id = 'example-parameters', xml = NESTED_XML) {
 
 const call = (input: Record<string, unknown>) => callTool(getRegistryRecords, input);
 const records = (out: ToolOutcome) => out.structured.records as RecordRow[];
+
+it('keeps inline citation sections and the former note and repeated-field spellings', async () => {
+  boot(
+    'citations',
+    `<registry id="citations"><title>Citations</title><registry id="nested"><title>Nested</title>
+    <record><value>1</value><spec><xref type="rfc" data="rfc1122" section="3.2.1.3"/><xref type="note" data="a"/></spec><spec><xref type="rfc" data="rfc6890" section="2.1"/></spec></record>
+    <record><value>2</value><spec><xref type="rfc" data="rfc5475" section="6.2" label-format="of"/><xref type="rfc" data="rfc5475" section="3.8" label-format="bare"/> <xref type="rfc" data="rfc5475" section="7.1" label-format="bare"/></spec></record>
+    <record><value>3</value><spec><xref type="rfc" data="rfc8880"/><xref type="rfc" data="rfc7050" section="2.2" label-format="parens"/></spec></record>
+    </registry></registry>`,
+  );
+  const args = { registry: 'citations', subregistry: 'nested' };
+  for (const value of [
+    'RFC 1122',
+    'RFC 1122a',
+    'RFC 1122[a]',
+    'RFC 6890',
+    'RFC 1122a\nRFC 6890',
+    'RFC 1122[a]\nRFC 6890',
+  ]) {
+    const out = await call({ ...args, field: 'spec', value });
+    expect(records(out)).toHaveLength(1);
+    expect(records(out)[0]?.fields.spec).toBe(
+      'RFC 1122, Section 3.2.1.3[a]\nRFC 6890, Section 2.1',
+    );
+    expect(out.text).toContain('RFC 1122, Section 3.2.1.3[a]');
+  }
+  const page = await call({ ...args, limit: 2 });
+  expect(records(page)[1]?.fields.spec).toBe('Sections 6.2, 3.8, 7.1 of RFC 5475');
+  expect(page.text).toContain('Sections 6.2, 3.8, 7.1 of RFC 5475');
+  const next = await call({ ...args, limit: 2, cursor: page.structured.next_cursor });
+  expect(records(next)[0]?.fields.spec).toBe('RFC 8880, RFC 7050 (Section 2.2)');
+  expect(next.text).toContain('RFC 8880, RFC 7050 (Section 2.2)');
+});
+
+it('resolves a concrete scope template and routes a fixed placeholder without losing the query', async () => {
+  const registry = 'ipv6-multicast-addresses';
+  boot(
+    registry,
+    `<registry id="${registry}"><title>IPv6 multicast</title>
+    <registry id="link-local"><title>Link-local</title>
+    <record><addr>FF02::100-FF02::179</addr><description>variable scope allocation</description></record>
+    <record><addr>FF02::2</addr><description>All Routers</description></record></registry>
+    <registry id="variable"><title>Variable</title>
+    <record><addr>FF0X:0:0:0:0:0:0:101</addr><description>NTP</description></record>
+    </registry></registry>`,
+  );
+  const point = await call({ registry, subregistry: 'link-local', value: 'ff02::101' });
+  for (const surface of [point.structured.notice, point.text]) {
+    expect(surface).toContain('variable');
+    expect(surface).toContain('ff02::101');
+    expect(surface).toContain('FF0X:0:0:0:0:0:0:101');
+  }
+  const prefix = await call({ registry, subregistry: 'link-local', value: 'ff02::100/127' });
+  expect(prefix.structured.notice).toContain('ff02::100/127');
+  expect(
+    (await call({ registry, subregistry: 'link-local', value: 'ff02::2' })).structured.notice,
+  ).toBeUndefined();
+  for (const value of ['ff02::101', 'ff05::101/128', 'FF0X:0:0:0:0:0:0:101']) {
+    const out = await call({ registry, subregistry: 'variable', value });
+    expect(records(out)[0]?.fields.addr).toBe('FF0X:0:0:0:0:0:0:101');
+    expect(out.text).toContain('FF0X:0:0:0:0:0:0:101');
+  }
+  for (const value of ['ff32::101', 'ff05::101/127', 'ff05::101%en0']) {
+    expect(records(await call({ registry, subregistry: 'variable', value }))).toHaveLength(0);
+  }
+});
 const values = (out: ToolOutcome) => records(out).map((record) => record.value);
 const alpha = (extra: Record<string, unknown> = {}) =>
   call({ registry: 'example-parameters', subregistry: 'alpha', ...extra });
 const errorOf = (out: ToolOutcome) =>
   out.structured.error as { code: number; data: Record<string, unknown>; message: string };
 
-/** Re-mints a cursor with changed state fields. */
+/** Forges a cursor so invalid state can reach the decoder. */
 function reMint(cursor: string, changes: Record<string, unknown>): string {
   const state = decodeCursor(
     cursor,
     requestContextService.createRequestContext({ operation: 'test' }),
   );
-  return encodeCursor({ ...state, ...changes } as never);
+  return Buffer.from(JSON.stringify({ ...state, ...changes })).toString('base64url');
 }
 
 /**
@@ -620,7 +686,7 @@ describe('iana_get_registry_records: registry input', () => {
 
   it.each([
     ['limit 0', { limit: 0 }],
-    ['limit above 1,000,000', { limit: 1_000_001 }],
+    ['unsafe integer limit', { limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { limit: 'many' }],
     ['a one-character contains', { contains: 'a' }],
     ['a contains over 100 characters', { contains: 'a'.repeat(101) }],
@@ -1229,18 +1295,18 @@ describe('iana_get_registry_records: cursor', () => {
       shown: 4,
       truncated: true,
       notice:
-        '2 more records match; pass next_cursor as cursor to continue, or raise limit (max 100).',
+        '2 more records match; pass next_cursor as cursor to continue, or raise limit (max 1400).',
     });
     expect(out.text).toContain(`**Next cursor:** \`${String(out.structured.next_cursor)}\``);
   });
 
   it('drops "raise limit" from the cut notice once limit is at its maximum', async () => {
-    boot('long-registry', registryXml({ id: 'long-registry', body: numberedRecords(130) }));
-    const out = await call({ registry: 'long-registry', limit: 100 });
+    boot('long-registry', registryXml({ id: 'long-registry', body: numberedRecords(1_430) }));
+    const out = await call({ registry: 'long-registry', limit: 1_400 });
     expect(out.structured).toMatchObject({
-      totalCount: 130,
-      shown: 100,
-      cap: 100,
+      totalCount: 1_430,
+      shown: 1_400,
+      cap: 1_400,
       truncated: true,
       notice: '30 more records match; pass next_cursor as cursor to continue.',
     });
@@ -1334,9 +1400,12 @@ describe('iana_get_registry_records: cursor', () => {
     { offset: 2, limit: 2.5, q: 'x' },
     { offset: 2 ** 53, limit: 5, q: 'x' },
     { offset: 2, limit: 1e21, q: 'x' },
+    { offset: 2, limit: 0, q: 'x' },
   ])('rejects the cursor state %j as invalid_cursor', async (state) => {
     const s = boot();
-    const out = await alpha({ cursor: encodeCursor(state as never) });
+    const out = await alpha({
+      cursor: Buffer.from(JSON.stringify(state)).toString('base64url'),
+    });
     expect(errorOf(out)).toMatchObject({
       code: JsonRpcErrorCode.InvalidParams,
       data: {
@@ -1346,6 +1415,7 @@ describe('iana_get_registry_records: cursor', () => {
         },
       },
     });
+    expect(out.text).toContain('Recovery: Pass the next_cursor value');
     expect(s.fetches()).toBe(0);
   });
 
@@ -3586,6 +3656,12 @@ describeFailureContract({
     'The IANA registry file could not be read; retry iana_get_registry_records in a minute.',
   unreadable: [
     { label: 'an HTML page served as 200', attempts: 1, response: () => htmlResponse('<html/>') },
+    {
+      label: 'a complete nested table with its root still open',
+      attempts: 3,
+      response: () =>
+        xmlResponse(NESTED_XML.slice(0, NESTED_XML.indexOf('</registry>') + '</registry>'.length)),
+    },
     {
       label: 'a body with no registry root',
       attempts: 3,

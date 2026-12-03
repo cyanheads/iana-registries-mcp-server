@@ -9,7 +9,14 @@
  * @module mcp-server/tools/shared/list-enrichment
  */
 
-import { type EnrichHelpers, z } from '@cyanheads/mcp-ts-core';
+import { type Context, type EnrichHelpers, z } from '@cyanheads/mcp-ts-core';
+import { createCounter } from '@cyanheads/mcp-ts-core/utils';
+
+const limitClamps = createCounter(
+  'mcp.iana.limit.clamped',
+  'Calls whose result limit was clamped',
+  '{call}',
+);
 
 /**
  * List counters, all required. Each handler calls {@link initializeList}
@@ -49,17 +56,31 @@ export type ListEnrich = EnrichHelpers &
     effective_limit?: number;
   }) => void);
 
-/** Initializes truthful list counters and discloses clamping, returning the effective limit. */
-export function initializeList(enrich: ListEnrich, requested: number, max: number): number {
+/** Initializes counters and returns the effective limit and a page disclosure bound to this call. */
+export function initializeList(
+  ctx: Pick<Context, 'log' | 'operation'> & { enrich: ListEnrich },
+  requested: number,
+  max: number,
+) {
+  const { enrich } = ctx;
   const limit = Math.min(requested, max);
+  const clamped = requested > max;
+  const notice = clamped ? `Requested limit ${requested} was clamped to ${limit}.` : undefined;
+  if (notice) {
+    ctx.log.info('Requested result limit clamped.', {
+      requested_limit: requested,
+      effective_limit: limit,
+    });
+    limitClamps.add(1, { 'mcp.operation': ctx.operation });
+  }
   enrich({
     totalCount: 0,
     shown: 0,
     cap: limit,
     truncated: false,
-    ...(requested > max ? { requested_limit: requested, effective_limit: limit } : {}),
+    ...(clamped ? { requested_limit: requested, effective_limit: limit } : {}),
   });
-  return limit;
+  return { limit, disclose: (page: ListPage) => discloseList(enrich, page, notice) };
 }
 
 /** The end-of-call disclosure. */
@@ -81,10 +102,10 @@ export interface ListPage {
  * truncation guidance when the list was cut, else as a plain notice when any
  * fragment is present.
  */
-export function discloseList(enrich: ListEnrich, page: ListPage): void {
+export function discloseList(enrich: ListEnrich, page: ListPage, clampNotice?: string): void {
   enrich.total(page.total);
   if (page.nextOffset !== undefined) enrich({ next_offset: page.nextOffset });
-  const notice = page.fragments
+  const notice = [clampNotice, ...page.fragments]
     .filter((fragment): fragment is string => typeof fragment === 'string' && fragment !== '')
     .join(' ');
   if (page.more) {

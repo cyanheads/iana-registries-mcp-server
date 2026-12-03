@@ -941,7 +941,7 @@ describe('iana_lookup_media_type: keyword', () => {
       truncated: true,
       next_offset: 2,
       notice:
-        'Showing 2 of 4 matching media types; pass offset 2 for the next page, raise limit (max 100), or add words to keyword to narrow.',
+        'Showing 2 of 4 matching media types; pass offset 2 for the next page, raise limit (max 3000), or add words to keyword to narrow.',
     });
   });
 
@@ -1212,7 +1212,7 @@ describe('iana_lookup_media_type: file-extension keywords', () => {
       cap: 2,
       truncated: true,
       next_offset: 2,
-      notice: `${extensionNotice('doc')} Showing 2 of 3 matching media types; pass offset 2 for the next page, raise limit (max 100), or add words to keyword to narrow.`,
+      notice: `${extensionNotice('doc')} Showing 2 of 3 matching media types; pass offset 2 for the next page, raise limit (max 3000), or add words to keyword to narrow.`,
     });
     expect(out.text).toContain(String(out.structured.notice));
   });
@@ -1266,7 +1266,7 @@ describe('iana_lookup_media_type: input validation', () => {
     ['a one-character keyword', { keyword: 'a' }],
     ['a keyword over 100 characters', { keyword: 'a'.repeat(101) }],
     ['limit 0', { keyword: 'json', limit: 0 }],
-    ['limit above 1,000,000', { keyword: 'json', limit: 1_000_001 }],
+    ['unsafe integer limit', { keyword: 'json', limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { keyword: 'json', limit: 'many' }],
     ['a negative offset', { keyword: 'json', offset: -5 }],
   ])('rejects %s as invalid arguments, before any fetch', async (_label, input) => {

@@ -15,6 +15,7 @@
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
+import { addressMatcher } from '@/services/registry/address-matcher.js';
 import {
   getRegistryStore,
   LANGUAGE_EXTENSIONS_URL,
@@ -31,7 +32,7 @@ import type {
   XmlRegistry,
 } from '@/services/registry/types.js';
 import { type CallBudget, startCallBudget } from '@/services/upstream/call-budget.js';
-import { discloseList, echo, initializeList, listEnrichment } from '../shared/list-enrichment.js';
+import { echo, initializeList, listEnrichment } from '../shared/list-enrichment.js';
 import {
   datesLine,
   inline,
@@ -186,7 +187,7 @@ function noteTargetsHint(table: RegistryTable): string | undefined {
   return `Its notes point to ${listWords(routes)}.`;
 }
 
-/** True for the framework's `invalid_cursor` rejection, whose hint names `nextCursor`, not this tool's `next_cursor`. */
+/** Detects the decoder's rejection so the tool can name its `next_cursor` field in recovery. */
 function isInvalidCursor(error: unknown): boolean {
   return (
     error instanceof McpError &&
@@ -194,10 +195,6 @@ function isInvalidCursor(error: unknown): boolean {
     (error.data as { reason?: unknown } | undefined)?.reason === 'invalid_cursor'
   );
 }
-
-/** A cursor offset or limit this tool could have minted: a non-negative safe integer. */
-const isCount = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && (value as number) >= 0;
 
 /** Short FNV-1a fingerprint of the filters a cursor belongs to. */
 function filterKey(parts: readonly string[]): string {
@@ -275,6 +272,9 @@ const NoteSchema = z
   })
   .describe('One registry note.');
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 1_400;
+
 export const getRegistryRecords = tool('iana_get_registry_records', {
   title: 'Read IANA registry records',
   description:
@@ -306,7 +306,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     contains: blankAsUnset(searchWords().optional()).describe(
       'Words matched as whole tokens against every field and reference id, e.g. "chacha20". Outside address lookups, records with a field equal to the words come first.',
     ),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     cursor: blankAsUnset(z.string().max(1_000).optional()).describe(
       'next_cursor from the previous page; reuse it only with the same registry, subregistry, value, field, and contains.',
     ),
@@ -465,7 +465,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     {
       reason: 'upstream_unreadable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The registry XML could not be read, was not XML, or was larger than this server accepts.',
+      when: 'The registry XML could not be read, was incomplete or malformed, or was larger than this server accepts.',
       recovery:
         'The IANA registry file could not be read; retry iana_get_registry_records in a minute.',
       thrownBy: 'service',
@@ -482,7 +482,8 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     const target = parseRegistryInput(input.registry);
     let cursor: ReturnType<typeof decodeCursor> | undefined;
     if (input.cursor !== undefined) {
@@ -490,8 +491,6 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
         cursor = decodeCursor(input.cursor, ctx);
       } catch (error) {
         if (!isInvalidCursor(error)) throw error;
-      }
-      if (!(cursor && isCount(cursor.offset) && isCount(cursor.limit))) {
         throw ctx.fail(
           'invalid_cursor',
           'The cursor is expired, corrupted, or not one this tool returned.',
@@ -636,7 +635,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
         input.contains !== undefined && 'contains',
         input.field !== undefined && 'field',
       ].filter((name): name is string => typeof name === 'string');
-      discloseList(ctx.enrich, {
+      disclose({
         total: 0,
         shown: 0,
         cap: input.limit,
@@ -715,7 +714,28 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     const tableId = table.id;
     const registryNotes = firstPage && !isRoot ? model.root.notes : [];
     const nested = firstPage ? nestedIn(model, table) : [];
-    discloseList(ctx.enrich, {
+    let variableScopeNotice: string | undefined;
+    if (
+      registryId === 'ipv6-multicast-addresses' &&
+      tableId !== 'variable' &&
+      column === 'addr' &&
+      addressLookup &&
+      input.value !== undefined &&
+      records.some((record) => record.fields.description === 'variable scope allocation')
+    ) {
+      const variable = model.subregistries.find((entry) => entry.id === 'variable');
+      if (variable) {
+        const match = addressMatcher(variable.id, 'addr', input.value, registryId);
+        const point =
+          match &&
+          variable.records.find((entry) => {
+            const address = entry.fields.addr;
+            return address && match(address)?.span === 1n;
+          })?.fields.addr;
+        variableScopeNotice = `This address has a variable scope allocation. Call again with subregistry ${inline(variable.id)} and value ${inline(input.value)}${point ? ` (registered as ${inline(point)})` : ''}.`;
+      }
+    }
+    disclose({
       total: matches.length,
       shown: records.length,
       cap: input.limit,
@@ -733,6 +753,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
           matches.length === 0 &&
           `No record in ${inline(tableId)} ${missed}. ${missHint}`,
         keylessNotice,
+        variableScopeNotice,
         input.field !== undefined &&
           input.value === undefined &&
           'field applies only with value; it was ignored.',
@@ -743,7 +764,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
           mintedFor !== (source.registry_updated ?? '') &&
           `The registry was updated since this cursor was minted (${inline(mintedFor)} → ${inline(source.registry_updated ?? 'no date')}); record offsets may have shifted.`,
         more &&
-          `${remaining} more records match; pass next_cursor as cursor to continue${input.limit < 100 ? ', or raise limit (max 100)' : ''}.`,
+          `${remaining} more records match; pass next_cursor as cursor to continue${input.limit < MAX_RESULTS ? `, or raise limit (max ${MAX_RESULTS})` : ''}.`,
       ],
     });
 

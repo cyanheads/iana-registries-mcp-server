@@ -66,6 +66,8 @@ export function registryXmlUrl(id: string): string {
 
 const MiB = 1024 * 1024;
 const HOUR_MS = 3_600_000;
+/** RFC 5645 added approximately 7,500 subtags in 2009. This floor catches substantially short reads. */
+const LANGUAGE_MIN_RECORDS = 7_000;
 
 /** A source stays fresh this long before it is revalidated. */
 export const FRESH_MS = 24 * HOUR_MS;
@@ -227,7 +229,15 @@ export class RegistryStore implements Disposable {
       accept: [200, 304],
       expect: 'text',
       maxBytes: 4 * MiB,
-      parse: (body) => parseLanguageRegistry(body, LANGUAGE_REGISTRY_URL),
+      parse: (body) => {
+        const model = parseLanguageRegistry(body, LANGUAGE_REGISTRY_URL);
+        if (model.records.length < LANGUAGE_MIN_RECORDS)
+          throw upstreamUnreadable(
+            `${LANGUAGE_REGISTRY_URL} parsed to ${model.records.length} records, under the ${LANGUAGE_MIN_RECORDS}-record floor.`,
+            { url: LANGUAGE_REGISTRY_URL },
+          );
+        return model;
+      },
       registryUpdated: (model) => model.fileDate,
     });
 

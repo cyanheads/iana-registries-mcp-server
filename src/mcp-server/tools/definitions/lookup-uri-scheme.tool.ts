@@ -14,7 +14,6 @@ import { compileQuery, matchesQuery, toSearchText } from '@/services/registry/se
 import type { RegistryRecord } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   exactFirst,
   initializeList,
@@ -35,9 +34,10 @@ import {
   blankAsUnset,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   ReferenceSchema,
+  rawStringInput,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 /** The sub-registry holding the URI schemes. */
@@ -73,28 +73,32 @@ function toScheme(record: RegistryRecord) {
   };
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 500;
+
 export const lookupUriScheme = tool('iana_lookup_uri_scheme', {
   title: 'Look up a URI scheme',
   description:
     'Look up a registered URI scheme. Pass exactly one of `scheme` (e.g. "mailto"; a trailing ":" or "://" is ignored) or `keyword` (words matched against scheme names and descriptions). Returns the status — permanent, provisional, or historical — description, references, and well-known URI support.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    scheme: blankAsUnset(
+    scheme: rawStringInput(
       z
         .string()
         .regex(/^[a-z][a-z0-9+.-]{0,63}$/)
         .optional(),
+      /^\s*(?:[A-Za-z][A-Za-z0-9+.-]{0,63}(?::(?:\/\/)?)?\s*)?$/,
       (trimmed) => trimmed.replace(/:(?:\/\/)?$/, '').toLowerCase(),
     ).describe(
       'Exact scheme name, case-insensitive, e.g. "https" (a trailing ":" or "://" is ignored). Pass this or keyword, not both.',
     ),
-    keyword: blankAsUnset(searchWords().optional()).describe(
+    keyword: optionalSearchInput().describe(
       'Words matched as whole tokens against scheme names and descriptions, e.g. "websocket". Pass this or scheme, not both.',
     ),
     status: blankAsUnset(z.enum(STATUSES).optional(), (trimmed) => trimmed.toLowerCase()).describe(
       'Keep only schemes with this registration status. Applies to both modes.',
     ),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     offset: offsetInput('keyword'),
   }),
   output: z.object({
@@ -161,7 +165,8 @@ export const lookupUriScheme = tool('iana_lookup_uri_scheme', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     if ((input.scheme === undefined) === (input.keyword === undefined)) {
       throw ctx.fail('mode_required', 'Pass exactly one of scheme or keyword.');
     }
@@ -181,7 +186,7 @@ export const lookupUriScheme = tool('iana_lookup_uri_scheme', {
       const schemes = rows.slice(0, input.limit);
       const more = rows.length > schemes.length;
       const otherStatus = named.length > 0 && rows.length === 0;
-      discloseList(ctx.enrich, {
+      disclose({
         total: rows.length,
         shown: schemes.length,
         cap: input.limit,
@@ -192,7 +197,7 @@ export const lookupUriScheme = tool('iana_lookup_uri_scheme', {
           named.length === 0 &&
             `${wanted} is not a registered URI scheme. Call iana_lookup_uri_scheme with keyword to search descriptions.`,
           more &&
-            `Showing ${schemes.length} of ${rows.length} rows for ${wanted}; raise limit (max 100) to see the rest.`,
+            `Showing ${schemes.length} of ${rows.length} rows for ${wanted}; raise limit (max ${MAX_RESULTS}) to see the rest.`,
           offsetIgnored(input.offset, 'keyword'),
         ],
       });
@@ -213,12 +218,12 @@ export const lookupUriScheme = tool('iana_lookup_uri_scheme', {
     const page = offsetPage(ranked, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching schemes',
       narrow: 'add words to keyword to narrow',
     });
     const schemes = page.items;
-    discloseList(ctx.enrich, {
+    disclose({
       total: ranked.length,
       shown: schemes.length,
       cap: input.limit,

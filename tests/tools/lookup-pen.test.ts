@@ -137,6 +137,36 @@ describe('iana_lookup_pen: number input', () => {
     });
   });
 
+  it.each(['4294967295', '1.3.6.1.4.1.4294967295', ' .SNMPv2-SMI::ENTERPRISES.4294967295.01.2 '])(
+    'returns the upper reservation omitted from the download for %j',
+    async (pen) => {
+      boot();
+      const out = await call({ pen, limit: 1, offset: 4 });
+      expect(out.structured).toMatchObject({
+        found: false,
+        enterprises: [{ number: 4294967295, oid: '1.3.6.1.4.1.4294967295', state: 'reserved' }],
+        totalCount: 1,
+        shown: 1,
+        cap: 1,
+        truncated: false,
+      });
+      expect(out.structured.notice).toContain(
+        'PEN 4294967295 is reserved; no organization holds it.',
+      );
+      expect(out.text).toContain('**State:** reserved');
+      expect(out.text).toContain(String(out.structured.notice));
+      expect(missingFromText(out.structured, out.text)).toEqual([]);
+      if (pen.includes('01.2')) expect(out.structured).toMatchObject({ sub_arcs: '01.2' });
+    },
+  );
+
+  it('uses an explicit upstream upper reservation when the file includes one', async () => {
+    boot(penText([penRecord(4294967295, 'RESERVED')]));
+    const out = await call({ pen: '4294967295' });
+    expect(entries(out)).toMatchObject([{ organization: 'RESERVED', state: 'reserved' }]);
+    expect(out.text).toContain('RESERVED');
+  });
+
   it.each([
     [2, 'Unassigned'],
     [3, '---none---'],
@@ -157,7 +187,7 @@ describe('iana_lookup_pen: number input', () => {
 
   it('says a number above the highest assigned is not assigned yet', async () => {
     boot();
-    for (const pen of ['32474', '999999999']) {
+    for (const pen of ['32474', '999999999', '1000000000']) {
       const out = await call({ pen });
       expect(out.structured).toMatchObject({
         mode: 'pen',
@@ -168,6 +198,7 @@ describe('iana_lookup_pen: number input', () => {
         truncated: false,
         notice: `PEN ${Number(pen)} is not assigned yet; the registry currently ends at 32473.`,
       });
+      expect(out.text).toContain(String(out.structured.notice));
     }
   });
 
@@ -216,6 +247,18 @@ describe('iana_lookup_pen: number input', () => {
 });
 
 describe('iana_lookup_pen: OID input', () => {
+  it('keeps leading-zero arcs and reserved markers in a mixed-case symbolic lookup', async () => {
+    boot();
+    const out = await call({ pen: ' .EnTeRpRiSeS.000000000.01.2 ' });
+    expect(out.structured).toMatchObject({
+      found: false,
+      enterprises: [{ number: 0, state: 'reserved' }],
+      requested_oid: '1.3.6.1.4.1.000000000.01.2',
+      sub_arcs: '01.2',
+    });
+    expect(out.text).toContain('PEN 0 is reserved');
+  });
+
   it.each([
     'iso.3.6.1.4.1.32473.01.2',
     'SNMPv2-SMI::enterprises.32473.01.2',
@@ -255,6 +298,9 @@ describe('iana_lookup_pen: OID input', () => {
       ' .SNMPv2-SMI::ENTERPRISES.32473.1 ',
       '.iso.3.6.1.4.1.32473',
       '.32473',
+      '4294967295',
+      '1.3.6.1.4.1.4294967295',
+      ' .SNMPv2-SMI::ENTERPRISES.4294967295.01.2 ',
     ])
       expect(pattern.test(pen)).toBe(true);
   });
@@ -540,30 +586,30 @@ describe('iana_lookup_pen: organization search', () => {
       truncated: true,
       next_offset: 2,
       notice:
-        'Showing 2 of 3 matching organizations; pass offset 2 for the next page, raise limit (max 100), or add words to organization to narrow.',
+        'Showing 2 of 3 matching organizations; pass offset 2 for the next page, raise limit (max 8000), or add words to organization to narrow.',
     });
   });
 
   it('reaches every match past the maximum limit through offset', async () => {
     boot(
       penText(
-        Array.from({ length: 130 }, (_, index) =>
+        Array.from({ length: 8_030 }, (_, index) =>
           penRecord(index + 1, `Example University ${index + 1}`),
         ),
       ),
     );
-    const first = await call({ organization: 'university', limit: 100 });
+    const first = await call({ organization: 'university', limit: 8_000 });
     expect(first.structured).toMatchObject({
-      totalCount: 130,
-      shown: 100,
+      totalCount: 8_030,
+      shown: 8_000,
       truncated: true,
-      next_offset: 100,
+      next_offset: 8_000,
       notice:
-        'Showing 100 of 130 matching organizations; pass offset 100 for the next page, or add words to organization to narrow.',
+        'Showing 8000 of 8030 matching organizations; pass offset 8000 for the next page, or add words to organization to narrow.',
     });
-    const last = await call({ organization: 'university', limit: 100, offset: 100 });
-    expect(numbers(last)).toEqual(Array.from({ length: 30 }, (_, index) => index + 101));
-    expect(last.structured).toMatchObject({ totalCount: 130, shown: 30, truncated: false });
+    const last = await call({ organization: 'university', limit: 8_000, offset: 8_000 });
+    expect(numbers(last)).toEqual(Array.from({ length: 30 }, (_, index) => index + 8_001));
+    expect(last.structured).toMatchObject({ totalCount: 8_030, shown: 30, truncated: false });
     expect(last.structured).not.toHaveProperty('next_offset');
     expect(last.structured).not.toHaveProperty('notice');
   });
@@ -659,11 +705,16 @@ describe('iana_lookup_pen: input validation', () => {
     ['a pen with trailing text', { pen: '12abc' }],
     ['a negative pen', { pen: '-1' }],
     ['a fractional pen', { pen: '1.5' }],
-    ['a pen over 9 digits', { pen: '1234567890' }],
+    ['a pen above 4294967295', { pen: '4294967296' }],
+    ['a pen over 10 digits even with zero padding', { pen: '00000000001' }],
     ['the enterprise arc with a trailing dot', { pen: '1.3.6.1.4.1.' }],
     ['an OID with a trailing dot', { pen: '1.3.6.1.4.1.32473.' }],
     ['an OID with an empty arc', { pen: '1.3.6.1.4.1.32473..2' }],
-    ['an OID whose enterprise number has 10 digits', { pen: '1.3.6.1.4.1.1234567890' }],
+    ['an OID whose enterprise number is above 4294967295', { pen: '1.3.6.1.4.1.4294967296' }],
+    [
+      'a symbolic OID whose enterprise number is above 4294967295',
+      { pen: 'enterprises.4294967296.1' },
+    ],
     ['an OID with an 11-digit arc', { pen: '1.3.6.1.4.1.32473.12345678901' }],
     [
       'an OID with 65 arcs below the enterprise number',
@@ -674,7 +725,7 @@ describe('iana_lookup_pen: input validation', () => {
     ['a one-character organization', { organization: 'a' }],
     ['an organization over 100 characters', { organization: 'a'.repeat(101) }],
     ['limit 0', { organization: 'example', limit: 0 }],
-    ['limit above 1,000,000', { organization: 'example', limit: 1_000_001 }],
+    ['unsafe integer limit', { organization: 'example', limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { organization: 'example', limit: 'many' }],
     ['a negative offset', { organization: 'example', offset: -1 }],
   ])('rejects %s as invalid arguments, before any fetch', async (_label, input) => {
@@ -890,6 +941,11 @@ describeFailureContract({
   recovery: 'The IANA enterprise number file could not be read; retry iana_lookup_pen in a minute.',
   unreadable: [
     { label: 'an HTML page served as 200', attempts: 1, response: () => htmlResponse('<html/>') },
+    {
+      label: 'a PEN response without its end marker',
+      attempts: 3,
+      response: () => textResponse(PEN_TEXT.replace(/\nEnd of Document\s*$/, '')),
+    },
     {
       label: 'a text body with no record header',
       attempts: 3,

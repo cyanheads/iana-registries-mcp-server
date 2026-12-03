@@ -13,7 +13,6 @@ import { compileQuery, matchesQuery, normalizeForSearch } from '@/services/regis
 import type { PenEntry } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   exactFirst,
   initializeList,
@@ -26,12 +25,21 @@ import {
   blankAsUnset,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 /** The private enterprise arc; enterprise N's OID is this plus `N`. */
 const ENTERPRISE_ARC = '1.3.6.1.4.1';
+const MAX_PEN = 4_294_967_295;
+
+/** RFC 9371 §3 reserves this endpoint even though IANA's text export omits it. */
+const UPPER_RESERVATION: PenEntry = {
+  number: MAX_PEN,
+  organization: 'Reserved',
+  state: 'reserved',
+  searchText: '',
+};
 
 const SYMBOLIC_PREFIXES = [
   'iso.org.dod.internet.private.enterprises',
@@ -49,10 +57,9 @@ const SYMBOLIC_PATTERN = SYMBOLIC_PREFIXES.map((prefix) =>
     .join(''),
 ).join('|');
 const RAW_PEN_PATTERN = new RegExp(
-  `^(?:\\s*|\\s*\\.?(?:\\d{1,9}|\\d{1,10}(?:\\.\\d{1,10}){2,70}|(?:${SYMBOLIC_PATTERN})(?:\\.\\d{1,9}(?:\\.\\d{1,10}){0,64})?)\\s*)$`,
+  `^(?:\\s*|\\s*\\.?(?:\\d{1,10}|\\d{1,10}(?:\\.\\d{1,10}){2,70}|(?:${SYMBOLIC_PATTERN})(?:\\.\\d{1,10}(?:\\.\\d{1,10}){0,64})?)\\s*)$`,
 );
-const PEN_SYNTAX_HINT =
-  'Pass a PEN of 1–9 digits or a numeric enterprise OID under 1.3.6.1.4.1, with at most 64 sub-arcs of 1–10 digits. Symbolic prefixes iso.3.6.1.4.1, iso.org.dod.internet.private.enterprise(s), enterprises, and SNMPv2-SMI::enterprises are accepted.';
+const PEN_SYNTAX_HINT = `Pass a PEN from 0 to ${MAX_PEN} (1–10 digits) or an enterprise OID under ${ENTERPRISE_ARC}, with at most 64 sub-arcs of 1–10 digits. Symbolic prefixes iso.3.6.1.4.1, iso.org.dod.internet.private.enterprise(s), enterprises, and SNMPv2-SMI::enterprises are accepted.`;
 
 function normalizePen(raw: string): string {
   const text = raw.startsWith('.') ? raw.slice(1) : raw;
@@ -67,9 +74,10 @@ function normalizePen(raw: string): string {
 function validPen(raw: string): boolean {
   if (!RAW_PEN_PATTERN.test(raw)) return false;
   const normalized = normalizePen(raw.trim());
+  if (!normalized.includes('.')) return Number(normalized) <= MAX_PEN;
   if (!normalized.startsWith(`${ENTERPRISE_ARC}.`)) return true;
   const arcs = normalized.slice(ENTERPRISE_ARC.length + 1).split('.');
-  return (arcs[0]?.length ?? 0) <= 9 && arcs.length <= 65;
+  return Number(arcs[0]) <= MAX_PEN && arcs.length <= 65;
 }
 
 function toEnterprise(entry: PenEntry) {
@@ -82,6 +90,9 @@ function toEnterprise(entry: PenEntry) {
   };
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 8_000;
+
 export const lookupPen = tool('iana_lookup_pen', {
   title: 'Look up a Private Enterprise Number',
   description:
@@ -92,12 +103,12 @@ export const lookupPen = tool('iana_lookup_pen', {
     pen: blankAsUnset(z.string().refine(validPen, PEN_SYNTAX_HINT).optional())
       .meta({ pattern: RAW_PEN_PATTERN.source })
       .describe(
-        'Enterprise number, e.g. "32473", or an OID under 1.3.6.1.4.1 naming it, e.g. "1.3.6.1.4.1.32473.1.2". A leading dot, case-insensitive iso.3.6.1.4.1, iso.org.dod.internet.private.enterprise(s), enterprises, and SNMPv2-SMI::enterprises prefixes are accepted. Pass this or organization, not both.',
+        `Enterprise number, 0–${MAX_PEN}, or an OID under ${ENTERPRISE_ARC} naming it, e.g. "1.3.6.1.4.1.32473.1.2". A leading dot, case-insensitive iso.3.6.1.4.1, iso.org.dod.internet.private.enterprise(s), enterprises, and SNMPv2-SMI::enterprises prefixes are accepted. Pass this or organization, not both.`,
       ),
-    organization: blankAsUnset(searchWords().optional()).describe(
+    organization: optionalSearchInput().describe(
       'Words matched as whole tokens against the names of assigned entries, e.g. "cisco systems"; look up a number with pen to see a reserved or unassigned one. Pass this or pen, not both.',
     ),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     offset: offsetInput('organization'),
   }),
   output: z.object({
@@ -168,7 +179,7 @@ export const lookupPen = tool('iana_lookup_pen', {
     {
       reason: 'upstream_unreadable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The enterprise number file could not be fetched or parsed to zero records.',
+      when: 'The enterprise number file could not be fetched, lacked its end marker, or parsed to zero records.',
       recovery:
         'The IANA enterprise number file could not be read; retry iana_lookup_pen in a minute.',
       thrownBy: 'service',
@@ -184,7 +195,8 @@ export const lookupPen = tool('iana_lookup_pen', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     if ((input.pen === undefined) === (input.organization === undefined)) {
       throw ctx.fail('mode_required', 'Pass exactly one of pen or organization.');
     }
@@ -211,9 +223,10 @@ export const lookupPen = tool('iana_lookup_pen', {
         ? requested.slice(ENTERPRISE_ARC.length + 1).split('.')
         : [requested];
       const number = Number(numberText);
-      const entry = model.byNumber.get(number);
+      const entry =
+        model.byNumber.get(number) ?? (number === MAX_PEN ? UPPER_RESERVATION : undefined);
       const enterprises = entry ? [toEnterprise(entry)] : [];
-      discloseList(ctx.enrich, {
+      disclose({
         total: enterprises.length,
         shown: enterprises.length,
         cap: input.limit,
@@ -251,12 +264,12 @@ export const lookupPen = tool('iana_lookup_pen', {
     const page = offsetPage(ranked, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching organizations',
       narrow: 'add words to organization to narrow',
     });
     const enterprises = page.items.map(toEnterprise);
-    discloseList(ctx.enrich, {
+    disclose({
       total: ranked.length,
       shown: enterprises.length,
       cap: input.limit,

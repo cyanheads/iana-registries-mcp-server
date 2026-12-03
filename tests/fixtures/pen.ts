@@ -41,7 +41,7 @@ export function penText(
     '| | | |',
   ];
   const body = records.flatMap((record) => [String(record.number), ...record.lines]);
-  return `${[...header, ...body, ''].join(eol)}`;
+  return `${[...header, ...body, '', 'End of Document', ''].join(eol)}`;
 }
 
 /** The default PEN fixture. Numbers 0–7 plus the documentation PEN 32473. */

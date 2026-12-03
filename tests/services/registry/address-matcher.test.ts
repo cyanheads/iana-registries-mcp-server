@@ -17,6 +17,19 @@ describe('literal registry matching', () => {
 });
 
 describe('address matching', () => {
+  it.each([
+    ['ff02::101', 'FF0X:0:0:0:0:0:0:101', 1n],
+    ['ff12::101', 'FF0X:0:0:0:0:0:0:101', undefined],
+    ['ff05::101/127', 'FF0X:0:0:0:0:0:0:101', undefined],
+    ['ff05::208/125', 'FF0X::207-FF0X::2bf', 185n],
+    ['ff05::1:13ff', 'FF0X:0:0:0:0:0:1:1000/118', 1024n],
+    ['ff05::1:1400', 'FF0X:0:0:0:0:0:1:1000/118', undefined],
+    ['ff05::db8:0:1', 'FF0X:0:0:0:0:DB8::/96', 1n << 32n],
+  ])('matches the scope of %s against %s', (query, cell, span) => {
+    const match = addressMatcher('variable', 'addr', query, 'ipv6-multicast-addresses');
+    expect(match?.(cell)?.span).toBe(span);
+    expect(addressMatcher('variable', 'addr', query, 'other')?.(cell)).toBeUndefined();
+  });
   it.each(['10', '10/8', '010/8', '10.0.0.0/8'])('recognizes %s as the 010/8 block', (query) => {
     const match = addressMatcher('ipv4-address-space', 'prefix', query);
     expect(match?.('010/8')).toEqual({ span: 16_777_216n, exact: true });

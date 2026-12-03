@@ -28,7 +28,6 @@ import {
 import type { RegistryRecord } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   exactFirst,
   initializeList,
@@ -49,9 +48,10 @@ import {
   blankAsUnset,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   ReferenceSchema,
+  rawStringInput,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 const TEMPLATE_BASE = 'https://www.iana.org/assignments/media-types/';
@@ -200,24 +200,29 @@ function toTemplate(template: MediaTemplate): z.infer<typeof TemplateSchema> {
   };
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 3_000;
+
 export const lookupMediaType = tool('iana_lookup_media_type', {
   title: 'Look up a media type',
   description:
     'Look up registered media (MIME) types. Pass exactly one of `type` (a full name such as "application/json"; parameters after ";" are ignored) or `keyword` (words matched against registered type names and status annotations, e.g. "geo json"; never against file extensions). An exact `type` lookup also reads the registration template and returns its file-extension, intended-usage, and deprecated-alias statements as written, each only when the template has it. Some registered types have no registration template (`template.available: false`); their references are the defining documents. Deprecated and obsoleted types are reported with their replacement when the registry names one. Unregistered "x-" types are not in the registry.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    type: blankAsUnset(z.string().regex(TYPE_PATTERN).optional(), (trimmed) =>
-      (trimmed.split(';')[0] ?? '').trim().toLowerCase(),
+    type: rawStringInput(
+      z.string().regex(TYPE_PATTERN).optional(),
+      /^\s*(?:[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\s*(?:;[\s\S]*)?)?$/,
+      (trimmed) => (trimmed.split(';')[0] ?? '').trim().toLowerCase(),
     ).describe(
       'Full media type, case-insensitive, e.g. "application/json" ("; charset=utf-8" and other parameters are dropped). Pass this or keyword, not both.',
     ),
-    keyword: blankAsUnset(searchWords().optional()).describe(
+    keyword: optionalSearchInput().describe(
       'Words matched as whole tokens against registered type names and status annotations, e.g. "geo json". File extensions are not searched: look up the expected type with type to read its template\'s file-extension statement, when the template has one. Pass this or type, not both.',
     ),
     top_level: blankAsUnset(z.enum(TOP_LEVELS).optional(), (trimmed) =>
       trimmed.toLowerCase(),
     ).describe('Keep only types under this top-level type, e.g. "image". Keyword mode only.'),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     offset: offsetInput('keyword'),
   }),
   output: z.object({
@@ -287,7 +292,8 @@ export const lookupMediaType = tool('iana_lookup_media_type', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     if ((input.type === undefined) === (input.keyword === undefined)) {
       throw ctx.fail('mode_required', 'Pass exactly one of type or keyword.');
     }
@@ -309,7 +315,7 @@ export const lookupMediaType = tool('iana_lookup_media_type', {
         })),
       );
       const untemplated = mediaTypes.find((mediaType) => mediaType.template.available === false);
-      discloseList(ctx.enrich, {
+      disclose({
         total: matches.length,
         shown: mediaTypes.length,
         cap: input.limit,
@@ -354,7 +360,7 @@ export const lookupMediaType = tool('iana_lookup_media_type', {
     const page = offsetPage(ranked, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching media types',
       narrow: 'add words to keyword to narrow',
     });
@@ -365,7 +371,7 @@ export const lookupMediaType = tool('iana_lookup_media_type', {
       extension !== undefined &&
       !(TOP_LEVELS as readonly string[]).includes(wanted) &&
       !all.some((mediaType) => normalizeForSearch(mediaType.subtype) === wanted);
-    discloseList(ctx.enrich, {
+    disclose({
       total: ranked.length,
       shown: mediaTypes.length,
       cap: input.limit,

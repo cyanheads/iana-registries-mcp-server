@@ -51,9 +51,14 @@ export function compileQuery(query: string): SearchQuery {
   return normalized ? [...new Set(normalized.split(' '))].map((token) => ` ${token} `) : [];
 }
 
-/** True when every query token appears as a whole token of `searchText` (a {@link toSearchText} value). */
+/** Matches each token against padded search text. A closing space requires a whole-token match. */
 export function matchesQuery(searchText: string, query: SearchQuery): boolean {
   if (query.length === 0 || !searchText) return false;
   for (const token of query) if (!searchText.includes(token)) return false;
   return true;
+}
+
+/** Removes the closing boundary of each padded token if all have at least three characters. */
+export function serviceNamePrefixes(query: SearchQuery): SearchQuery {
+  return query.every((token) => token.length >= 5) ? query.map((token) => token.slice(0, -1)) : [];
 }

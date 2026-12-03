@@ -260,7 +260,7 @@ describe('iana_lookup_uri_scheme: keyword', () => {
       truncated: true,
       next_offset: 1,
       notice:
-        'Showing 1 of 2 matching schemes; pass offset 1 for the next page, raise limit (max 100), or add words to keyword to narrow.',
+        'Showing 1 of 2 matching schemes; pass offset 1 for the next page, raise limit (max 500), or add words to keyword to narrow.',
     });
   });
 
@@ -321,7 +321,7 @@ describe('iana_lookup_uri_scheme: input validation', () => {
     ['a keyword over 100 characters', { keyword: 'a'.repeat(101) }],
     ['an unknown status', { scheme: 'https', status: 'bogus' }],
     ['limit 0', { keyword: 'ws', limit: 0 }],
-    ['limit above 1,000,000', { keyword: 'ws', limit: 1_000_001 }],
+    ['unsafe integer limit', { keyword: 'ws', limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { keyword: 'ws', limit: 'many' }],
     ['a negative offset', { keyword: 'ws', offset: -1 }],
   ])('rejects %s as invalid arguments, before any fetch', async (_label, input) => {

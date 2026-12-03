@@ -1,6 +1,6 @@
 # iana-registries-mcp-server - Directory Structure
 
-Generated on: 2026-11-21 17:49:11
+Generated on: 2026-12-03 11:42:44
 
 ```text
 iana-registries-mcp-server/
@@ -141,6 +141,8 @@ iana-registries-mcp-server/
 │   └── iana-registries-guide/
 │       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── iana-config.ts
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       ├── definitions/
@@ -181,6 +183,7 @@ iana-registries-mcp-server/
 │   │   │   ├── search-text.ts
 │   │   │   ├── types.ts
 │   │   │   ├── value-matcher.ts
+│   │   │   ├── xml-document-closure.ts
 │   │   │   └── xml-registry-parser.ts
 │   │   └── upstream/
 │   │       ├── call-budget.ts

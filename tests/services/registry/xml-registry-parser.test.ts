@@ -27,6 +27,29 @@ import { asMcpError } from '../../shared/upstream-harness.js';
 const URL_ = 'https://www.iana.org/assignments/example/example.xml';
 const parse = (xml: string) => parseXmlRegistry(xml, URL_);
 
+describe('document closure', () => {
+  const opening =
+    '<registry id="outer"><title>Outer</title><registry id="inner"><title>Inner</title>';
+  const record = '<record><value>1</value></record>';
+  const prefix = `${opening}${record}</registry>`;
+  it.each([
+    opening + record,
+    prefix,
+    `${prefix}<!-- </registry> -->`,
+    `${prefix}</registry><extra/>`,
+    `${prefix}</registry> trailing text`,
+    `${prefix}</registry><??>`,
+    `${prefix}</registry><?xml version="1.0"?>`,
+  ])('rejects incomplete XML or invalid trailing content', (xml) => {
+    expect(() => parse(xml)).toThrow(/closing tag|well-formed/);
+  });
+  it('accepts legal trailing XML constructs on populated and recordless registries', () => {
+    const end = '</registry><!-- <registry/> --><?trailing note?> \r\n';
+    expect(parse(prefix + end).recordCount).toBe(1);
+    expect(parse(`<registry id="outer"><title>Outer</title>${end}`).recordCount).toBe(0);
+  });
+});
+
 /** A one-record registry around raw record markup. */
 const withRecord = (record: string, extra = '') =>
   `<registry id="x"><title>t</title>${extra}<record>${record}</record></registry>`;
@@ -429,6 +452,14 @@ describe('mixed content', () => {
   const description = (inner: string) =>
     only(withRecord(`<value>1</value><description>${inner}</description>`)).fields.description;
 
+  it('keeps an explicit line break between section citations', () => {
+    expect(
+      description(
+        '<xref type="rfc" data="rfc1122" section="1" label-format="of"/><br/><xref type="rfc" data="rfc1122" section="2" label-format="bare"/>',
+      ),
+    ).toBe('Section 1 of RFC 1122\n2');
+  });
+
   it('renders an inline xref as its label, else its id', () => {
     const record = parse(NESTED_XML).subregistries[0]?.records[0];
     expect(record?.fields.description).toBe('Mixed RFC8446, Section 4.2 content\nafter the break');
@@ -746,22 +777,22 @@ describe('unreadable files', () => {
     [
       'a registry truncated after its title',
       '<registry id="x"><title>t</title>',
-      /parsed to zero records and does not end with its <\/registry> closing tag\.$/,
+      /not well-formed XML around its registry closing tag/,
     ],
     [
       'unbalanced markup that leaves no records',
       MALFORMED_XML,
-      /parsed to zero records and does not end with its <\/registry> closing tag\.$/,
+      /not well-formed XML around its registry closing tag/,
     ],
     [
       'an unclosed title that swallows the records before a closed root',
       '<registry id="x"><title>t<record><value>1</value></record></registry>',
-      /parsed to zero records although it holds <record> elements\.$/,
+      /not well-formed XML around its registry closing tag/,
     ],
     [
       'a record-less registry with content after its closing tag',
       '<registry id="x"><title>t</title></registry><registry id="y"/>',
-      /does not end with its <\/registry> closing tag/,
+      /not well-formed XML around its registry closing tag/,
     ],
     ['an empty body', '', /no <registry> root/],
     [

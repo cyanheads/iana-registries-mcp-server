@@ -19,7 +19,6 @@ import type { RegistryRecord } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import { upstreamUnreadable } from '@/services/upstream/upstream-client.js';
 import {
-  discloseList,
   echo,
   exactFirst,
   initializeList,
@@ -29,13 +28,12 @@ import {
 } from '../shared/list-enrichment.js';
 import { datesLine, inline, referenceLines, sourceLines } from '../shared/markdown.js';
 import {
-  blankAsUnset,
-  digitsToNumber,
+  integerInput,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   ReferenceSchema,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 /** The sub-registry holding the status codes. */
@@ -101,19 +99,22 @@ function toStatus(record: RegistryRecord, url: string) {
   };
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 100;
+
 export const lookupHttpStatus = tool('iana_lookup_http_status', {
   title: 'Look up an HTTP status code',
   description:
     'Look up an HTTP status code in the IANA registry, or search reason phrases. Pass exactly one of `code` (100–599) or `keyword` (e.g. "too many"). Returns the registered phrase, its class, defining reference with section, and whether it is temporary, obsoleted, or unused; an unassigned code returns found: false with the unassigned range it falls in.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    code: blankAsUnset(z.number().int().min(100).max(599).optional(), digitsToNumber).describe(
+    code: integerInput(z.number().int().min(100).max(599).optional()).describe(
       'Status code to look up, 100–599 (a digit string such as "429" also works). Pass this or keyword, not both.',
     ),
-    keyword: blankAsUnset(searchWords().optional()).describe(
+    keyword: optionalSearchInput().describe(
       'Words matched as whole tokens against registered reason phrases, e.g. "too many" or "gateway". Pass this or code, not both.',
     ),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     offset: offsetInput('keyword'),
   }),
   output: z.object({
@@ -175,7 +176,8 @@ export const lookupHttpStatus = tool('iana_lookup_http_status', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     if ((input.code === undefined) === (input.keyword === undefined)) {
       throw ctx.fail('mode_required', 'Pass exactly one of code or keyword.');
     }
@@ -188,7 +190,7 @@ export const lookupHttpStatus = tool('iana_lookup_http_status', {
       const row = records.find((record) => covers(record, code));
       if (!row || isUnassigned(row)) {
         const range = row?.value?.trim();
-        discloseList(ctx.enrich, {
+        disclose({
           total: 0,
           shown: 0,
           cap: input.limit,
@@ -208,7 +210,7 @@ export const lookupHttpStatus = tool('iana_lookup_http_status', {
           source: loaded.source,
         };
       }
-      discloseList(ctx.enrich, {
+      disclose({
         total: 1,
         shown: 1,
         cap: input.limit,
@@ -238,12 +240,12 @@ export const lookupHttpStatus = tool('iana_lookup_http_status', {
     const page = offsetPage(ranked, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching status codes',
       narrow: 'add words to keyword to narrow',
     });
     const statuses = page.items;
-    discloseList(ctx.enrich, {
+    disclose({
       total: ranked.length,
       shown: statuses.length,
       cap: input.limit,

@@ -17,8 +17,6 @@ export default mergeConfig(
   defineConfig({
     resolve: { alias },
     test: {
-      // Vitest's fork pool uses an IPC channel method Bun does not implement.
-      ...(process.versions.bun ? { pool: 'threads' as const } : {}),
       projects: [
         {
           extends: true,

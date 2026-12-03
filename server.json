@@ -27,6 +27,20 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "IANA_CLAMP_LIMITS",
+          "description": "Set to false to reject limits above the tool's row cap. Defaults to clamping.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "IANA_WIDEN_INPUT_SCHEMAS",
+          "description": "Set to false to advertise normalized input forms. Direct-call normalization stays enabled.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {
@@ -80,6 +94,20 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "IANA_CLAMP_LIMITS",
+          "description": "Set to false to reject limits above the tool's row cap. Defaults to clamping.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
+          "name": "IANA_WIDEN_INPUT_SCHEMAS",
+          "description": "Set to false to advertise normalized input forms. Direct-call normalization stays enabled.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {

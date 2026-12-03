@@ -14,7 +14,6 @@ import { compileQuery, matchesQuery, toSearchText } from '@/services/registry/se
 import type { RegistryRecord } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   exactFirst,
   initializeList,
@@ -34,9 +33,10 @@ import {
   blankAsUnset,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   ReferenceSchema,
+  rawStringInput,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 /** The sub-registry holding the field names. */
@@ -57,28 +57,32 @@ function toField(record: RegistryRecord) {
   };
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 300;
+
 export const lookupHttpField = tool('iana_lookup_http_field', {
   title: 'Look up an HTTP field name',
   description:
     'Look up a registered HTTP field (header or trailer) name. Pass exactly one of `name` (case-insensitive, e.g. "Cache-Status") or `keyword` (words matched against field names and comments). Returns the registration status — permanent, provisional, deprecated, or obsoleted — the Structured Field type when registered, and the defining reference. Many widely used headers are unregistered; a miss means only that IANA has no entry.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    name: blankAsUnset(
+    name: rawStringInput(
       z
         .string()
         .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/)
         .optional(),
+      /^\s*(?:[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}:?\s*)?$/,
       (trimmed) => trimmed.replace(/:$/, ''),
     ).describe(
       'Exact field name, case-insensitive, e.g. "Content-Type" (a trailing ":" is ignored). Pass this or keyword, not both.',
     ),
-    keyword: blankAsUnset(searchWords().optional()).describe(
+    keyword: optionalSearchInput().describe(
       'Words matched as whole tokens against field names and registry comments, e.g. "cache". Pass this or name, not both.',
     ),
     status: blankAsUnset(z.enum(STATUSES).optional(), (trimmed) => trimmed.toLowerCase()).describe(
       'Keep only fields with this registration status. Applies to both modes.',
     ),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     offset: offsetInput('keyword'),
   }),
   output: z.object({
@@ -136,7 +140,8 @@ export const lookupHttpField = tool('iana_lookup_http_field', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     if ((input.name === undefined) === (input.keyword === undefined)) {
       throw ctx.fail('mode_required', 'Pass exactly one of name or keyword.');
     }
@@ -154,7 +159,7 @@ export const lookupHttpField = tool('iana_lookup_http_field', {
       const fields = rows.slice(0, input.limit);
       const more = rows.length > fields.length;
       const otherStatus = named.length > 0 && rows.length === 0;
-      discloseList(ctx.enrich, {
+      disclose({
         total: rows.length,
         shown: fields.length,
         cap: input.limit,
@@ -165,7 +170,7 @@ export const lookupHttpField = tool('iana_lookup_http_field', {
           named.length === 0 &&
             `${input.name} has no IANA registration. Call iana_lookup_http_field with keyword set to part of the name to find related registered fields.`,
           more &&
-            `Showing ${fields.length} of ${rows.length} rows for ${input.name}; raise limit (max 100) to see the rest.`,
+            `Showing ${fields.length} of ${rows.length} rows for ${input.name}; raise limit (max ${MAX_RESULTS}) to see the rest.`,
           offsetIgnored(input.offset, 'keyword'),
         ],
       });
@@ -183,12 +188,12 @@ export const lookupHttpField = tool('iana_lookup_http_field', {
     const page = offsetPage(ranked, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching fields',
       narrow: 'add words to keyword to narrow',
     });
     const fields = page.items;
-    discloseList(ctx.enrich, {
+    disclose({
       total: ranked.length,
       shown: fields.length,
       cap: input.limit,

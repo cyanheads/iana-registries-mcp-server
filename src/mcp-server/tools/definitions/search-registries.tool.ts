@@ -13,7 +13,6 @@ import { getRegistryStore } from '@/services/registry/registry-store.js';
 import type { IndexEntry } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   initializeList,
   offsetListEnrichment,
@@ -35,6 +34,9 @@ function toRegistry(entry: IndexEntry) {
   };
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 1_500;
+
 export const searchRegistries = tool('iana_search_registries', {
   title: 'Search IANA registries',
   description:
@@ -46,7 +48,7 @@ export const searchRegistries = tool('iana_search_registries', {
       .describe(
         'Words matched as whole tokens, singular or plural, against registry titles, categories, and ids, e.g. "tls cipher". An exact registry or sub-registry id ranks first, then the closest titles.',
       ),
-    limit: limitInput(50, 15),
+    limit: limitInput(MAX_RESULTS, 15),
     offset: offsetInput(),
   }),
   output: z.object({
@@ -110,7 +112,8 @@ export const searchRegistries = tool('iana_search_registries', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 50) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     const budget = startCallBudget(ctx);
     const { model, source } = await getRegistryStore().getIndex(budget);
 
@@ -118,13 +121,13 @@ export const searchRegistries = tool('iana_search_registries', {
     const page = offsetPage(matches, {
       offset: input.offset,
       limit: input.limit,
-      max: 50,
+      max: MAX_RESULTS,
       noun: 'matching registries',
       narrow: 'add words to query to narrow',
     });
     const registries = page.items.map(toRegistry);
 
-    discloseList(ctx.enrich, {
+    disclose({
       total: matches.length,
       shown: registries.length,
       cap: input.limit,

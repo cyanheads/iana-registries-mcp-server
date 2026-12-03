@@ -31,6 +31,7 @@ import {
 import {
   LANGUAGE_EXTENSIONS_TEXT,
   LANGUAGE_REGISTRY_TEXT,
+  withLanguageRegistryRecords,
 } from '../../fixtures/language-registry.js';
 import { PEN_TEXT } from '../../fixtures/pen.js';
 import { bigIndexHtml, indexHtmlWith } from '../../fixtures/protocol-index.js';
@@ -296,6 +297,13 @@ describe('unreadable curated answers', () => {
     ['a legacy stub with no records', () => xmlResponse(LEGACY_STUB_XML)],
     ['a well-formed file with no records', () => xmlResponse(EMPTY_XML)],
     ['a body that is not XML', () => xmlResponse('this is not xml at all')],
+    [
+      'a complete nested table with its root still open',
+      () =>
+        xmlResponse(
+          HTTP_STATUS_XML.slice(0, HTTP_STATUS_XML.indexOf('</registry>') + '</registry>'.length),
+        ),
+    ],
   ])('throws upstream_unreadable for %s', async (_name, answer) => {
     const s = setup();
     s.state.answer = answer;
@@ -532,6 +540,17 @@ describe('stale serve and the failed-refresh hold', () => {
     expect(value?.model).toBe(first.model);
     expect(value?.source).toMatchObject({ stale: true, fetched_at: new Date(T0).toISOString() });
     expect(s.fetches()).toBe(1 + 3);
+  });
+
+  it('retains a curated parsed copy after truncated XML returned with HTTP 200', async () => {
+    const s = setup();
+    const first = await loadedThenFailing(s);
+    const end = HTTP_STATUS_XML.indexOf('</record>') + '</record>'.length;
+    s.state.answer = () => xmlResponse(HTTP_STATUS_XML.slice(0, end));
+    const { value } = await settle(() => loadStatus(s));
+    expect(value?.model).toBe(first.model);
+    expect(value?.source).toMatchObject({ stale: true, fetched_at: first.source.fetched_at });
+    expect(s.fetches()).toBe(4);
   });
 
   it('holds for 2 minutes: callers get the stale copy with no fetch, then a refetch is allowed', async () => {
@@ -886,6 +905,16 @@ describe('eviction of generic registries', () => {
 });
 
 describe('PEN', () => {
+  it('keeps serving the original PEN entries after a successful HTTP response lacks the end marker', async () => {
+    const s = setup();
+    s.state.answer = () => textResponse(PEN_TEXT);
+    const first = await s.store.getPen(s.budget());
+    s.advance(FRESH_MS);
+    s.state.answer = () => textResponse(PEN_TEXT.replace(/\nEnd of Document\s*$/, ''));
+    const { value } = await settle(() => s.store.getPen(s.budget()));
+    expect(value?.model).toBe(first.model);
+    expect(value?.source).toMatchObject({ stale: true, fetched_at: first.source.fetched_at });
+  });
   it('loads enterprise-numbers.txt as text and reports the list date', async () => {
     const s = setup();
     s.state.answer = () => textResponse(PEN_TEXT, { 'last-modified': LAST_MODIFIED });
@@ -1068,12 +1097,28 @@ describe('optional language extension registry', () => {
 });
 
 describe('language registry', () => {
+  it('rejects a record-jar prefix below the floor and keeps a complete stale copy', async () => {
+    const paper = (total: number) => withLanguageRegistryRecords('File-Date: 2026-11-30', total);
+    const cold = setup();
+    cold.state.answer = () => textResponse(paper(6999));
+    const { error } = await settle(() => cold.store.getLanguageRegistry(cold.budget()));
+    expect(asMcpError(error).data?.reason).toBe('upstream_unreadable');
+    const warm = setup();
+    warm.state.answer = () => textResponse(paper(7000));
+    const first = await warm.store.getLanguageRegistry(warm.budget());
+    expect(first.model.records).toHaveLength(7000);
+    warm.advance(FRESH_MS);
+    warm.state.answer = () => textResponse(paper(6999));
+    const { value: stale } = await settle(() => warm.store.getLanguageRegistry(warm.budget()));
+    expect(stale?.model).toBe(first.model);
+    expect(stale?.source).toMatchObject({ stale: true, fetched_at: first.source.fetched_at });
+  });
   it('loads the record-jar as text and reports File-Date as the registry date', async () => {
     const s = setup();
-    s.state.answer = () => textResponse(LANGUAGE_REGISTRY_TEXT);
+    s.state.answer = () => textResponse(withLanguageRegistryRecords(LANGUAGE_REGISTRY_TEXT));
     const loaded = await s.store.getLanguageRegistry(s.budget());
     expect(s.urls()).toEqual([LANGUAGE_REGISTRY_URL]);
-    expect(loaded.model.records).toHaveLength(10);
+    expect(loaded.model.records).toHaveLength(7010);
     expect(loaded.source).toMatchObject({
       registry_id: 'language-subtag-registry',
       registry_updated: '2026-09-17',

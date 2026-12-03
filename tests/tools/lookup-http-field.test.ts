@@ -263,7 +263,7 @@ describe('iana_lookup_http_field: keyword', () => {
       truncated: true,
       next_offset: 2,
       notice:
-        'Showing 2 of 6 matching fields; pass offset 2 for the next page, raise limit (max 100), or add words to keyword to narrow.',
+        'Showing 2 of 6 matching fields; pass offset 2 for the next page, raise limit (max 300), or add words to keyword to narrow.',
     });
   });
 
@@ -276,7 +276,7 @@ describe('iana_lookup_http_field: keyword', () => {
     expect(pages[1]?.structured).toMatchObject({
       next_offset: 4,
       notice:
-        'Showing 3–4 of 6 matching fields; pass offset 4 for the next page, raise limit (max 100), or add words to keyword to narrow.',
+        'Showing 3–4 of 6 matching fields; pass offset 4 for the next page, raise limit (max 300), or add words to keyword to narrow.',
     });
     expect(pages[2]?.structured).toMatchObject({ shown: 2, truncated: false });
     expect(pages[2]?.structured).not.toHaveProperty('next_offset');
@@ -331,7 +331,7 @@ describe('iana_lookup_http_field: input validation', () => {
     ['a keyword over 100 characters', { keyword: 'a'.repeat(101) }],
     ['an unknown status', { name: 'Accept', status: 'bogus' }],
     ['limit 0', { keyword: 'cache', limit: 0 }],
-    ['limit above 1,000,000', { keyword: 'cache', limit: 1_000_001 }],
+    ['unsafe integer limit', { keyword: 'cache', limit: Number.MAX_SAFE_INTEGER + 1 }],
     ['a non-numeric limit', { keyword: 'cache', limit: 'many' }],
     ['a negative offset', { keyword: 'cache', offset: -1 }],
   ])('rejects %s as invalid arguments, before any fetch', async (_label, input) => {

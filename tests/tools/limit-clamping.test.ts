@@ -15,7 +15,10 @@ import {
   registryXmlUrl,
 } from '@/services/registry/registry-store.js';
 import { FIELDS_XML, SCHEMES_XML, STATUS_XML } from '../fixtures/http-registries.js';
-import { LANGUAGE_EXTENSIONS_TEXT } from '../fixtures/language-registry.js';
+import {
+  LANGUAGE_EXTENSIONS_TEXT,
+  withLanguageRegistryRecords,
+} from '../fixtures/language-registry.js';
 import { LANGUAGE_TAGS_TEXT } from '../fixtures/language-tags.js';
 import { MEDIA_XML } from '../fixtures/media-registry.js';
 import { PEN_TEXT } from '../fixtures/pen.js';
@@ -46,18 +49,18 @@ function recordsRegistry(values: string[]) {
 }
 
 describe('clamped limit disclosure on every tool', () => {
-  const cases: [string, Record<string, unknown>][] = [
-    ['iana_lookup_port', { port: 443 }],
-    ['iana_lookup_media_type', { keyword: 'json' }],
-    ['iana_lookup_http_status', { code: 200 }],
-    ['iana_lookup_http_field', { name: 'Accept' }],
-    ['iana_lookup_uri_scheme', { scheme: 'https' }],
-    ['iana_lookup_pen', { pen: '32473' }],
-    ['iana_lookup_language_tag', { tag: 'en-u-ca-gregory' }],
-    ['iana_search_registries', { query: 'cipher' }],
-    ['iana_get_registry_records', { registry: 'decimal' }],
+  const cases: [string, Record<string, unknown>, number][] = [
+    ['iana_lookup_port', { port: 443 }, 5_000],
+    ['iana_lookup_media_type', { keyword: 'json' }, 3_000],
+    ['iana_lookup_http_status', { code: 200 }, 100],
+    ['iana_lookup_http_field', { name: 'Accept' }, 300],
+    ['iana_lookup_uri_scheme', { scheme: 'https' }, 500],
+    ['iana_lookup_pen', { pen: '32473' }, 8_000],
+    ['iana_lookup_language_tag', { tag: 'en-u-ca-gregory' }, 4_000],
+    ['iana_search_registries', { query: 'cipher' }, 1_500],
+    ['iana_get_registry_records', { registry: 'decimal' }, 1_400],
   ];
-  it.each(cases)('%s discloses the effective cap on both surfaces', async (name, input) => {
+  it.each(cases)('%s discloses the effective cap on both surfaces', async (name, input, cap) => {
     const s = recordsRegistry(['1']);
     s.serve({
       [registryXmlUrl('service-names-port-numbers')]: () => xmlResponse(PORTS_XML),
@@ -66,17 +69,20 @@ describe('clamped limit disclosure on every tool', () => {
       [registryXmlUrl('http-fields')]: () => xmlResponse(FIELDS_XML),
       [registryXmlUrl('uri-schemes')]: () => xmlResponse(SCHEMES_XML),
       [PEN_URL]: () => textResponse(PEN_TEXT),
-      [LANGUAGE_REGISTRY_URL]: () => textResponse(LANGUAGE_TAGS_TEXT),
+      [LANGUAGE_REGISTRY_URL]: () => textResponse(withLanguageRegistryRecords(LANGUAGE_TAGS_TEXT)),
       [LANGUAGE_EXTENSIONS_URL]: () => textResponse(LANGUAGE_EXTENSIONS_TEXT),
       [PROTOCOL_INDEX_URL]: () => htmlResponse(searchIndexHtml()),
     });
     const definition = allToolDefinitions.find((tool) => tool.name === name);
     if (!definition) throw new Error(`Missing definition ${name}`);
-    const out = await callTool(definition, { ...input, limit: 1_000_000 });
+    const requested = 1_000_001;
+    const notice = `Requested limit ${requested} was clamped to ${cap}.`;
+    const out = await callTool(definition, { ...input, limit: requested });
     expect(out.isError).toBe(false);
-    const cap = name === 'iana_search_registries' ? 50 : 100;
-    expect(out.structured).toMatchObject({ cap, requested_limit: 1_000_000, effective_limit: cap });
-    expect(out.text).toContain('1000000');
+    expect(out.structured).toMatchObject({ cap, requested_limit: requested, effective_limit: cap });
+    expect(out.structured.notice).toContain(notice);
+    expect(out.text).toContain(notice);
+    expect(out.text.split(notice)).toHaveLength(2);
     expect(out.text).toContain(String(cap));
     if (name === 'iana_lookup_language_tag') {
       expect(out.structured).toMatchObject({
@@ -91,67 +97,80 @@ describe('clamped limit disclosure on every tool', () => {
   });
 
   it('clamps record pages and continues the same cursor at the effective cap', async () => {
-    recordsRegistry(Array.from({ length: 101 }, (_, index) => String(index)));
+    recordsRegistry(Array.from({ length: 1_401 }, (_, index) => String(index)));
     const first = await callTool(getRegistryRecords, { registry: 'decimal', limit: 1_000_000 });
     expect(first.structured).toMatchObject({
-      totalCount: 101,
-      shown: 100,
-      cap: 100,
+      totalCount: 1_401,
+      shown: 1_400,
+      cap: 1_400,
       truncated: true,
     });
-    expect(first.structured.records).toHaveLength(100);
+    expect(first.structured.records).toHaveLength(1_400);
     expect(first.structured.next_cursor).toEqual(expect.any(String));
     const last = await callTool(getRegistryRecords, {
       registry: 'decimal',
-      limit: 101,
+      limit: 1_401,
       cursor: first.structured.next_cursor,
     });
     expect(last.structured).toMatchObject({
-      totalCount: 101,
+      totalCount: 1_401,
       shown: 1,
-      cap: 100,
+      cap: 1_400,
       truncated: false,
-      records: [{ value: '100' }],
+      records: [{ value: '1400' }],
     });
     expect(last.structured).not.toHaveProperty('next_cursor');
   });
 
-  it('clamps search pages to fifty and preserves offsets through the last and past-end pages', async () => {
+  it('clamps search pages and preserves offsets through the last and past-end pages', async () => {
     const s = setupTools();
     s.serve({
       [PROTOCOL_INDEX_URL]: () =>
         htmlResponse(
           searchIndexHtml(
-            Array.from({ length: 51 }, (_, i) => ({
+            Array.from({ length: 1_501 }, (_, i) => ({
               href: `/assignments/clamped-${i}`,
               title: `Clamped ${i}`,
             })),
           ),
         ),
     });
-    const first = await callTool(searchRegistries, { query: 'clamped', limit: 101 });
+    const first = await callTool(searchRegistries, { query: 'clamped', limit: 1_501 });
     expect(first.structured).toMatchObject({
-      totalCount: 51,
-      shown: 50,
-      cap: 50,
-      next_offset: 50,
-      requested_limit: 101,
-      effective_limit: 50,
+      totalCount: 1_501,
+      shown: 1_500,
+      cap: 1_500,
+      next_offset: 1_500,
+      requested_limit: 1_501,
+      effective_limit: 1_500,
       truncated: true,
     });
-    expect(first.structured.registries).toHaveLength(50);
+    expect(first.structured.registries).toHaveLength(1_500);
     expect(first.text).not.toContain('raise limit');
-    const last = await callTool(searchRegistries, { query: 'clamped', limit: 101, offset: 50 });
-    expect(last.structured).toMatchObject({ totalCount: 51, shown: 1, cap: 50, truncated: false });
-    const beyond = await callTool(searchRegistries, { query: 'clamped', limit: 101, offset: 51 });
+    const last = await callTool(searchRegistries, {
+      query: 'clamped',
+      limit: 1_501,
+      offset: 1_500,
+    });
+    expect(last.structured).toMatchObject({
+      totalCount: 1_501,
+      shown: 1,
+      cap: 1_500,
+      truncated: false,
+    });
+    const beyond = await callTool(searchRegistries, {
+      query: 'clamped',
+      limit: 1_501,
+      offset: 1_501,
+    });
     expect(beyond.structured).toMatchObject({
-      totalCount: 51,
+      totalCount: 1_501,
       shown: 0,
-      cap: 50,
+      cap: 1_500,
       truncated: false,
     });
     expect(beyond.structured).not.toHaveProperty('next_offset');
-    expect(beyond.text).toContain('51 matching registries');
+    expect(beyond.text).toContain('1501 matching registries');
   });
 
   it.each([{ keyword: 'nonexistent' }, { code: 299 }, { keyword: 'request', offset: 1000 }])(

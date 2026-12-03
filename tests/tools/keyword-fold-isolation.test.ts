@@ -1,6 +1,6 @@
 /**
  * @fileoverview Characterization of the eight keyword surfaces outside
- * `iana_search_registries`: each keeps strict whole-token matching, so a
+ * `iana_search_registries`: each prefers whole-token matching, so a
  * singular and a plural query (`http`/`https`, `request`/`requests`) answer
  * from different records. The singular/plural fold belongs to the registry
  * search alone; in these corpora a trailing "s" usually names a different
@@ -24,6 +24,7 @@ import {
   registryXmlUrl,
 } from '@/services/registry/registry-store.js';
 import { FIELDS_XML, SCHEMES_XML, singleTableXml } from '../fixtures/http-registries.js';
+import { withLanguageRegistryRecords } from '../fixtures/language-registry.js';
 import { jar, jarRecord } from '../fixtures/language-tags.js';
 import { mediaRecord, mediaXml } from '../fixtures/media-registry.js';
 import { PEN_TEXT } from '../fixtures/pen.js';
@@ -154,7 +155,7 @@ const SURFACES: Readonly<Record<string, Surface>> = {
   iana_lookup_language_tag: {
     definition: lookupLanguageTag,
     url: LANGUAGE_REGISTRY_URL,
-    body: () => textResponse(LANGUAGE_TEXT),
+    body: () => textResponse(withLanguageRegistryRecords(LANGUAGE_TEXT)),
     key: 'description',
     list: 'matches',
     id: (row) => `${row.type}:${row.subtag}`,

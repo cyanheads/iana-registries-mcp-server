@@ -22,6 +22,13 @@ function catching(fn: () => unknown): unknown {
 }
 
 describe('parsePen', () => {
+  it.each(['', '\nEnd of Document\nextra data'])(
+    'rejects a body with a nonterminal or absent marker (%j)',
+    (suffix) => {
+      const body = PEN_TEXT.replace(/\nEnd of Document\s*$/, '') + suffix;
+      expect(() => parse(body)).toThrow(/End of Document/);
+    },
+  );
   it.each([
     ['unassigned', 'unassigned'],
     ['RESERVED', 'reserved'],

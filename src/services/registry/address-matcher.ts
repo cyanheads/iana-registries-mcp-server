@@ -136,12 +136,20 @@ export function addressMatcher(
   if (!query) return;
 
   const querySpan = query.last - query.first + 1n;
+  const scope =
+    registryId === 'ipv6-multicast-addresses' &&
+    tableId === 'variable' &&
+    column === 'addr' &&
+    query.first >> 112n === query.last >> 112n
+      ? /^ff0([0-9a-f]):/i.exec(text)?.[1]
+      : undefined;
   return (cell) => {
     let narrowest: bigint | undefined;
     let start = 0;
     for (;;) {
       const comma = cell.indexOf(',', start);
-      const member = (comma === -1 ? cell.slice(start) : cell.slice(start, comma)).trim();
+      const literal = (comma === -1 ? cell.slice(start) : cell.slice(start, comma)).trim();
+      const member = scope ? literal.replace(/(^|-\s*)ff0x(?=:)/gi, `$1ff0${scope}`) : literal;
       const block =
         (legacyOctet ? legacyPrefix(member, false) : undefined) ??
         parseBlock(member, bits, shorthand === undefined);

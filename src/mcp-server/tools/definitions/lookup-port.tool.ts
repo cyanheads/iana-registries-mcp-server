@@ -11,11 +11,15 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getRegistryStore } from '@/services/registry/registry-store.js';
 import { requireTable } from '@/services/registry/registry-tables.js';
-import { compileQuery, matchesQuery, toSearchText } from '@/services/registry/search-text.js';
+import {
+  compileQuery,
+  matchesQuery,
+  serviceNamePrefixes,
+  toSearchText,
+} from '@/services/registry/search-text.js';
 import type { RegistryRecord } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   initializeList,
   offsetIgnored,
@@ -32,18 +36,20 @@ import {
 } from '../shared/markdown.js';
 import {
   blankAsUnset,
-  digitsToNumber,
+  integerInput,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   ReferenceSchema,
+  rawStringInput,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 /** The registry keeps every row at its root. */
 const PORT_TABLE = 'service-names-port-numbers';
 
 const TRANSPORTS = ['tcp', 'udp', 'sctp', 'dccp'] as const;
+const SERVICE_NAME = /^[A-Za-z0-9+*/._-]{1,15}$/;
 
 type PortState = 'assigned' | 'reserved' | 'unassigned' | 'unnamed';
 
@@ -130,33 +136,55 @@ function listedAs(rows: readonly Assignment[]): string {
   return inline([...new Set(phrases)].join(' and '));
 }
 
+/** Suggest names that can be submitted in exact service mode. */
+function serviceSuggestions(
+  records: readonly RegistryRecord[],
+  service: string,
+): string | undefined {
+  if (service.length < 3) return undefined;
+  const names = new Map<string, string>();
+  for (const { fields } of records) {
+    const name = fields.name?.trim();
+    if (!name || !SERVICE_NAME.test(name)) continue;
+    const key = name.toLowerCase();
+    if (key.startsWith(service) && !names.has(key)) names.set(key, name);
+  }
+  if (names.size === 0) return undefined;
+  const first = [...names]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, 5)
+    .map(([, name]) => name);
+  return `Matching service names: ${inline(first.join(', '))} (${names.size} total).`;
+}
+
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 5_000;
+
 export const lookupPort = tool('iana_lookup_port', {
   title: 'Look up a port assignment',
   description:
     'Look up IANA service name and transport protocol port assignments. Pass exactly one of `port` (a number, 0–65535), `service` (an exact service name such as "postgresql"), or `keyword` (words matched against service names and descriptions). Results list every transport (tcp, udp, sctp, dccp) separately, report the registry range row containing an unassigned port, and classify the port as System (0–1023), User (1024–49151), or Dynamic/Private (49152–65535). Service names registered without a port (DNS-SD names) appear with no port.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    port: blankAsUnset(z.number().int().min(0).max(65535).optional(), digitsToNumber).describe(
+    port: integerInput(z.number().int().min(0).max(65535).optional()).describe(
       'Port number, 0–65535 (a digit string such as "443" also works). Returns every row for that port plus the range row containing it. Pass exactly one of port, service, or keyword.',
     ),
-    service: blankAsUnset(
-      z
-        .string()
-        .regex(/^[A-Za-z0-9+*/._-]{1,15}$/)
-        .optional(),
+    service: rawStringInput(
+      z.string().regex(SERVICE_NAME).optional(),
+      /^\s*(?:[A-Za-z0-9+*/._-]{1,15}\s*)?$/,
       (trimmed) => trimmed.toLowerCase(),
     ).describe(
-      'Exact service name, case-insensitive, up to 15 characters, e.g. "postgresql" or "whois++". Pass exactly one of port, service, or keyword.',
+      'Exact service name, case-insensitive, up to 15 characters, e.g. "postgresql" or "whois++". A name miss on three or more characters suggests registered service names with that prefix. Pass exactly one of port, service, or keyword.',
     ),
-    keyword: blankAsUnset(searchWords().optional()).describe(
-      'Words matched as whole tokens against service names and descriptions, e.g. "network time". Pass exactly one of port, service, or keyword.',
+    keyword: optionalSearchInput().describe(
+      'Words matched as whole tokens against service names and descriptions, e.g. "network time". On a miss, query tokens of three or more characters can match service-name prefixes, e.g. "postgres" for "postgresql". Pass exactly one of port, service, or keyword.',
     ),
     transport: blankAsUnset(z.enum(TRANSPORTS).optional(), (trimmed) =>
       trimmed.toLowerCase(),
     ).describe(
       'Keep only rows for this transport protocol. Rows without a transport (most range rows and every service name without a port) are always kept. Applies to every mode.',
     ),
-    limit: limitInput(100, 25),
+    limit: limitInput(MAX_RESULTS, 25),
     offset: offsetInput('keyword'),
   }),
   output: z.object({
@@ -221,7 +249,7 @@ export const lookupPort = tool('iana_lookup_port', {
     {
       reason: 'upstream_unreadable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The port registry file could not be fetched, was larger than this server accepts, or parsed to zero records.',
+      when: 'The port registry file could not be fetched, was incomplete or malformed XML, was larger than this server accepts, or parsed to zero records.',
       recovery: 'The IANA registry file could not be read; retry iana_lookup_port in a minute.',
       thrownBy: 'service',
     },
@@ -237,7 +265,8 @@ export const lookupPort = tool('iana_lookup_port', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     const modes = [input.port, input.service, input.keyword].filter((key) => key !== undefined);
     if (modes.length !== 1) {
       throw ctx.fail('mode_required', 'Pass exactly one of port, service, or keyword.');
@@ -266,7 +295,7 @@ export const lookupPort = tool('iana_lookup_port', {
       const found = assignments.some((row) => row.service_name !== undefined);
       const more = rows.length > assignments.length;
       const unnamed = rows.length > 0 ? rows : all;
-      discloseList(ctx.enrich, {
+      disclose({
         total: rows.length,
         shown: assignments.length,
         cap: input.limit,
@@ -286,7 +315,7 @@ export const lookupPort = tool('iana_lookup_port', {
             all.length === 0 &&
             `Port ${port} has no row in the IANA port registry.`,
           more &&
-            `Showing ${assignments.length} of ${rows.length} rows for port ${port}; raise limit (max 100) to see the rest.`,
+            `Showing ${assignments.length} of ${rows.length} rows for port ${port}; raise limit (max ${MAX_RESULTS}) to see the rest.`,
           offsetIgnored(input.offset, 'keyword'),
         ],
       });
@@ -307,7 +336,7 @@ export const lookupPort = tool('iana_lookup_port', {
       const rows = named.filter(withTransport).sort(byPort);
       const assignments = rows.slice(0, input.limit);
       const more = rows.length > assignments.length;
-      discloseList(ctx.enrich, {
+      disclose({
         total: rows.length,
         shown: assignments.length,
         cap: input.limit,
@@ -315,11 +344,12 @@ export const lookupPort = tool('iana_lookup_port', {
         fragments: [
           named.length === 0 &&
             `No service is registered under the name "${service}". Call iana_lookup_port with keyword set to a word from the protocol's name to search descriptions.`,
+          named.length === 0 && serviceSuggestions(records, service),
           named.length > 0 &&
             rows.length === 0 &&
             `${service} is registered for ${transportsOf(named)}; the transport filter ${wantedTransport} excludes it.`,
           more &&
-            `Showing ${assignments.length} of ${rows.length} rows for service ${service}; raise limit (max 100) to see the rest.`,
+            `Showing ${assignments.length} of ${rows.length} rows for service ${service}; raise limit (max ${MAX_RESULTS}) to see the rest.`,
           offsetIgnored(input.offset, 'keyword'),
         ],
       });
@@ -333,24 +363,36 @@ export const lookupPort = tool('iana_lookup_port', {
 
     const keyword = input.keyword ?? '';
     const query = compileQuery(keyword);
-    const rows = records
+    const wholeRows = records
       .filter(
         (record) =>
           matchesQuery(record.searchText, query) &&
           matchesQuery(toSearchText(record.fields.name, record.fields.description), query),
       )
       .map(toAssignment)
-      .filter(withTransport)
-      .sort(byPort);
+      .filter(withTransport);
+    const prefixes = wholeRows.length === 0 ? serviceNamePrefixes(query) : [];
+    const prefixRows =
+      prefixes.length > 0
+        ? records
+            .filter(
+              (record) =>
+                matchesQuery(record.searchText, prefixes) &&
+                matchesQuery(toSearchText(record.fields.name), prefixes),
+            )
+            .map(toAssignment)
+            .filter(withTransport)
+        : [];
+    const rows = (prefixRows.length > 0 ? prefixRows : wholeRows).sort(byPort);
     const page = offsetPage(rows, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching rows',
       narrow: 'add words to keyword to narrow',
     });
     const assignments = page.items;
-    discloseList(ctx.enrich, {
+    disclose({
       total: rows.length,
       shown: assignments.length,
       cap: input.limit,
@@ -359,6 +401,8 @@ export const lookupPort = tool('iana_lookup_port', {
       fragments: [
         rows.length === 0 &&
           `No assignment matched "${echo(keyword)}"${transportNote}. Try fewer or different words, or pass a port number.`,
+        prefixRows.length > 0 &&
+          `No whole-word match for "${inline(echo(keyword))}"${transportNote}. Service-name prefixes matched (${rows.length} total).`,
         page.notice,
       ],
     });

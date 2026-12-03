@@ -39,7 +39,9 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "IANA_CLAMP_LIMITS": "${user_config.IANA_CLAMP_LIMITS}",
+        "IANA_WIDEN_INPUT_SCHEMAS": "${user_config.IANA_WIDEN_INPUT_SCHEMAS}"
       }
     }
   },
@@ -48,5 +50,20 @@
   },
   "tools_generated": true,
   "prompts_generated": false,
-  "user_config": {}
+  "user_config": {
+    "IANA_CLAMP_LIMITS": {
+      "type": "string",
+      "title": "Clamp result limits",
+      "description": "Set to false to reject limits above the tool's row cap. Defaults to clamping.",
+      "required": false,
+      "default": ""
+    },
+    "IANA_WIDEN_INPUT_SCHEMAS": {
+      "type": "string",
+      "title": "Advertise raw input forms",
+      "description": "Set to false to advertise normalized input forms. Direct-call normalization stays enabled.",
+      "required": false,
+      "default": ""
+    }
+  }
 }

@@ -14,7 +14,6 @@ import { compileQuery, matchesQuery, normalizeForSearch } from '@/services/regis
 import type { LanguageRecord } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
-  discloseList,
   echo,
   exactFirst,
   initializeList,
@@ -27,9 +26,10 @@ import {
   blankAsUnset,
   limitInput,
   offsetInput,
+  optionalSearchInput,
   ReferenceSchema,
+  rawStringInput,
   SourceSchema,
-  searchWords,
 } from '../shared/schemas.js';
 
 const ExtensionSchema = z
@@ -155,25 +155,31 @@ function recordLines(record: RecordView): string[] {
   return lines;
 }
 
+/** Maximum rows in one result page. */
+const MAX_RESULTS = 4_000;
+const descriptionLimit = limitInput(MAX_RESULTS, 25);
+
 export const lookupLanguageTag = tool('iana_lookup_language_tag', {
   title: 'Validate a BCP 47 language tag',
   description:
     'Parse and validate a BCP 47 language tag against the IANA Language Subtag Registry, or search subtags by description. Pass exactly one of `tag` (e.g. "zh-Hant-TW", "sr-Latn", "en_US") or `description` (e.g. "Swiss German"). A tag is split into language, extlang, script, region, variant, extension, and private-use parts; deprecated subtags report their preferred value, and a canonical tag is returned when valid. Extension singleton allocation and defining RFCs are optional metadata; allocation never validates extension content or changes base validity. A single subtag registered under several types (e.g. "TW") lists the other types.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    tag: blankAsUnset(z.string().max(100).regex(TAG_PATTERN).optional(), (trimmed) =>
-      trimmed.replace(/_/g, '-'),
+    tag: rawStringInput(
+      z.string().max(100).regex(TAG_PATTERN).optional(),
+      /^\s*(?:(?=[A-Za-z0-9_-]{1,100}(?:\s|$))[A-Za-z0-9]{1,8}(?:[-_][A-Za-z0-9]{1,8})*\s*)?$/,
+      (trimmed) => trimmed.replace(/_/g, '-'),
     ).describe(
       'A language tag to validate, e.g. "zh-Hant-TW", "sr-Latn", "i-klingon". Underscores are read as hyphens ("en_US" → "en-US"); matching ignores case. Pass this or description, not both.',
     ),
-    description: blankAsUnset(searchWords().optional()).describe(
+    description: optionalSearchInput().describe(
       'Words matched as whole tokens against subtag descriptions, e.g. "Swiss German" or "Cyrillic". Pass this or tag, not both.',
     ),
     subtag_type: blankAsUnset(z.enum(RECORD_TYPES).optional(), (trimmed) =>
       trimmed.toLowerCase(),
     ).describe('Description mode only: return only records of this Type.'),
-    limit: limitInput(100, 25).describe(
-      'Requested description matches, 1–1,000,000, clamped to 100 with requested_limit and effective_limit disclosed. Default 25. Tag mode always returns every part of the tag.',
+    limit: descriptionLimit.describe(
+      `Limit on description matches. Tag mode always returns every part of the tag. ${descriptionLimit.description}`,
     ),
     offset: offsetInput('description'),
   }),
@@ -287,7 +293,7 @@ export const lookupLanguageTag = tool('iana_lookup_language_tag', {
     {
       reason: 'upstream_unreadable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The language subtag registry could not be fetched or parsed to zero records.',
+      when: 'The language subtag registry could not be fetched or parsed to at least 7,000 valid records.',
       recovery:
         'The IANA language subtag registry could not be read; retry iana_lookup_language_tag shortly.',
       thrownBy: 'service',
@@ -304,7 +310,8 @@ export const lookupLanguageTag = tool('iana_lookup_language_tag', {
   ],
 
   async handler(input, ctx) {
-    input = { ...input, limit: initializeList(ctx.enrich, input.limit, 100) };
+    const { limit, disclose } = initializeList(ctx, input.limit, MAX_RESULTS);
+    input = { ...input, limit };
     if ((input.tag === undefined) === (input.description === undefined)) {
       throw ctx.fail('mode_required', 'Pass exactly one of tag or description.');
     }
@@ -346,7 +353,7 @@ export const lookupLanguageTag = tool('iana_lookup_language_tag', {
             : {}),
         };
       });
-      discloseList(ctx.enrich, {
+      disclose({
         total: subtags.length,
         shown: subtags.length,
         cap: input.limit,
@@ -387,13 +394,13 @@ export const lookupLanguageTag = tool('iana_lookup_language_tag', {
     const page = offsetPage(ranked, {
       offset: input.offset,
       limit: input.limit,
-      max: 100,
+      max: MAX_RESULTS,
       noun: 'matching records',
       narrow: 'add words to description or set subtag_type to narrow',
     });
     const matches = page.items.map(toTypedRecord);
     const typeClause = input.subtag_type ? ` with type ${input.subtag_type}` : '';
-    discloseList(ctx.enrich, {
+    disclose({
       total: ranked.length,
       shown: matches.length,
       cap: input.limit,
