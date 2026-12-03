@@ -30,6 +30,32 @@ describe('parseProtocolIndex', () => {
     expect(index.categoryCount).toBe(2);
   });
 
+  it.each(['quoted', 'unquoted'])(
+    'reads %s index attributes, retaining documents and omitting experts',
+    (style) => {
+      const attribute = (value: string) => (style === 'quoted' ? `"${value}"` : value);
+      const page = indexPage(
+        `<tr class=${attribute('dtable__group')}><td>DNS</td></tr>`,
+        `<tr><td><div class=${attribute('reg-title')}><a href=${attribute('/assignments/dns-parameters#dns-parameters-4')}>RR TYPEs</a></div><div class=${attribute('reg-doc')}><a title="Domain names" data-doc-name=${attribute('RFC1035')} href=${attribute('/go/rfc1035')}>RFC 1035</a><span class=${attribute('iana-protocol-comment')}>Expert Review<br>Expert: <span title="Designated expert" class=${attribute('reg-expert')}>Example Reviewer</span></span></div></td></tr>`,
+      );
+      const parsed = parseProtocolIndex(page);
+      expect(parsed.categoryCount).toBe(1);
+      expect(parsed.entries).toMatchObject([
+        {
+          category: 'DNS',
+          registryId: 'dns-parameters',
+          subregistryId: 'dns-parameters-4',
+          title: 'RR TYPEs',
+          registrationProcedure: 'Expert Review; Expert:',
+          definingDocuments: [
+            { id: 'RFC1035', title: 'Domain names', url: 'https://www.iana.org/go/rfc1035' },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(parsed.entries)).not.toContain('Example Reviewer');
+    },
+  );
+
   it('carries the category the row sits under, entity-decoded', () => {
     expect(byTitle('Example Parameters')?.category).toBe('Example & Category');
     expect(byTitle('Underscore Id')?.category).toBe('Second Category');

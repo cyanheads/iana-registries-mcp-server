@@ -25,17 +25,16 @@ export const INDEX_MIN_ENTRIES = 2_000;
 const IANA = 'https://www.iana.org';
 const ID_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
 
-const TITLE_CELL = '<div class="reg-title">';
 /** Sticky: whitespace, then an `<a` start tag, read where a title cell ends. */
 const TITLE_LINK_OPEN = /\s*<a(?!\w)/y;
-const COMMENT_OPEN = '<span class="iana-protocol-comment">';
-const EXPERT_CLASS = /\bclass="reg-expert"/;
+const EXPERT_CLASS = /(?:^|\s)class=(?:"reg-expert"|reg-expert(?=\s|$))/;
 const DOC_NAME = /\bdata-doc-name\s*=/;
 const WORD_CHAR = /\w/;
 const TAG = /<[^>]*>/g;
 const LINE_BREAK = /<br\s*\/?>/i;
 /** The lookbehind tries a name only where it starts, never again inside it. */
-const ATTRIBUTE = /(?<![-A-Za-z0-9_:.])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const ATTRIBUTE =
+  /(?<![-A-Za-z0-9_:.])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/g;
 /** Trailing separators; the lookbehind tries the match only where a run starts. */
 const TRAILING_SEPARATORS = /(?<![\s;])[\s;]+$/;
 
@@ -124,9 +123,9 @@ function* rows(html: string): Generator<[attributes: string, content: string]> {
 
 /** The link opening the first `div.reg-title` that starts with one: its attribute text and content. */
 function titleLink(row: string): { attributes: string; content: string } | undefined {
-  let at = row.indexOf(TITLE_CELL);
-  while (at !== -1) {
-    TITLE_LINK_OPEN.lastIndex = at + TITLE_CELL.length;
+  for (const tag of startTags(row, 'div')) {
+    if (attributesOf(tag.attributes).get('class') !== 'reg-title') continue;
+    TITLE_LINK_OPEN.lastIndex = tag.end;
     if (TITLE_LINK_OPEN.test(row)) {
       const afterName = TITLE_LINK_OPEN.lastIndex;
       const close = row.indexOf('>', afterName);
@@ -135,7 +134,6 @@ function titleLink(row: string): { attributes: string; content: string } | undef
       if (end === -1) return;
       return { attributes: row.slice(afterName, close), content: row.slice(close + 1, end) };
     }
-    at = row.indexOf(TITLE_CELL, at + TITLE_CELL.length);
   }
   return;
 }
@@ -158,9 +156,12 @@ function withoutExperts(html: string): string {
 function attributesOf(tag: string): Map<string, string> {
   const attributes = new Map<string, string>();
   for (const match of tag.matchAll(ATTRIBUTE)) {
-    const [, name, doubleQuoted, singleQuoted] = match;
+    const [, name, doubleQuoted, singleQuoted, unquoted] = match;
     if (name)
-      attributes.set(name.toLowerCase(), decodeEntities(doubleQuoted ?? singleQuoted ?? ''));
+      attributes.set(
+        name.toLowerCase(),
+        decodeEntities(doubleQuoted ?? singleQuoted ?? unquoted ?? ''),
+      );
   }
   return attributes;
 }
@@ -192,16 +193,17 @@ function registrationProcedure(docHtml: string): string | undefined {
   const html = withoutExperts(docHtml);
   if (html.includes('reg-expert')) return;
   const parts: string[] = [];
-  let at = html.indexOf(COMMENT_OPEN);
-  while (at !== -1) {
-    const start = at + COMMENT_OPEN.length;
-    const end = html.indexOf('</span>', start);
+  let next = 0;
+  for (const tag of startTags(html, 'span')) {
+    if (tag.start < next || attributesOf(tag.attributes).get('class') !== 'iana-protocol-comment')
+      continue;
+    const end = html.indexOf('</span>', tag.end);
     if (end === -1) break;
-    for (const piece of html.slice(start, end).split(LINE_BREAK)) {
+    for (const piece of html.slice(tag.end, end).split(LINE_BREAK)) {
       const text = textOf(piece).replace(TRAILING_SEPARATORS, '');
       if (text) parts.push(text);
     }
-    at = html.indexOf(COMMENT_OPEN, end + '</span>'.length);
+    next = end + '</span>'.length;
   }
   return parts.length > 0 ? scrubEmails(parts.join('; ')) : undefined;
 }
@@ -219,8 +221,10 @@ function parseListing(row: string): Listing | undefined {
   if (!ID_PATTERN.test(registryId)) return;
   const subregistryId = fragment && ID_PATTERN.test(fragment) ? fragment : undefined;
 
-  const docStart = row.indexOf('class="reg-doc"');
-  const docHtml = docStart === -1 ? '' : row.slice(docStart);
+  const isDocumentCell = (tag: StartTag) => attributesOf(tag.attributes).get('class') === 'reg-doc';
+  const docCell =
+    startTags(row, 'div').find(isDocumentCell) ?? startTags(row, 'td').find(isDocumentCell);
+  const docHtml = docCell ? row.slice(docCell.end) : '';
   const procedure = registrationProcedure(docHtml);
   return {
     registryId,
@@ -245,12 +249,11 @@ export function parseProtocolIndex(html: string): ProtocolIndex {
   let category = '';
   let categoryCount = 0;
   for (const [attributes, row] of rows(html)) {
-    if (/\bclass="[^"]*\bdtable__group\b/.test(attributes)) {
+    if (attributesOf(attributes).get('class')?.split(/\s+/).includes('dtable__group')) {
       category = scrubEmails(textOf(row));
       categoryCount++;
       continue;
     }
-    if (!row.includes('class="reg-title"')) continue;
     const listing = parseListing(row);
     if (!listing) continue;
     const pair = `${listing.registryId}#${listing.subregistryId ?? ''}`;
