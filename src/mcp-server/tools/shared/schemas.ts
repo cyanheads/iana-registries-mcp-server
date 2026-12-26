@@ -58,6 +58,15 @@ export function normalizedInput<T extends z.ZodType>(
     .meta(raw);
 }
 
+/** Required text keeps blank values for the field's own validation. */
+export function trimmedStringInput<T extends z.ZodString>(schema: T, pattern: RegExp) {
+  return normalizedInput(schema, (value) => (typeof value === 'string' ? value.trim() : value), {
+    pattern: pattern.source,
+    minLength: undefined,
+    maxLength: undefined,
+  });
+}
+
 /** Optional text with a raw pattern matching its accepted whitespace and spelling. */
 export function rawStringInput<T extends z.ZodType>(
   schema: T,

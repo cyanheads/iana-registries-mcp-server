@@ -174,6 +174,13 @@ describe('sub-registries', () => {
 });
 
 describe('notes, footnotes and ranges', () => {
+  it('does not suggest a scrubbed registry id as a target', () => {
+    const note = '<note><xref type="registry" data="secret@example.org">guide</xref></note>';
+    const table = parse(withRecord('<value>1</value>', note)).root;
+    expect(table).not.toHaveProperty('noteRegistryTargets');
+    expect(table.notes).toEqual([{ text: 'guide ([email removed])' }]);
+  });
+
   it('extracts distinct registry xrefs from each table’s own notes in document order', () => {
     const model = parse(
       '<registry id="root"><title>t</title><note><xref type="registry" data="root-target"/></note><registry id="outer"><registry id="inner"><note><paragraph>See <xref type="registry" data="one"/> and <xref type="registry" data="two"/>.</paragraph><contact><xref type="registry" data="private"/></contact></note><note><xref type="registry" data="one"/><xref type="rfc" data="rfc1234"/></note></registry></registry></registry>',
@@ -452,6 +459,31 @@ describe('mixed content', () => {
   const description = (inner: string) =>
     only(withRecord(`<value>1</value><description>${inner}</description>`)).fields.description;
 
+  it('separates independent references without changing artwork, prose separators or labels', () => {
+    const rfc = '<xref type="rfc" data="rfc1843"/>';
+    const draft = '<xref type="draft" data="RFC-example-01"/>';
+    const errata = '<xref type="rfc-errata" data="1752"/>';
+    expect(description(`${rfc}, ${rfc}${rfc}${rfc}`)).toBe(
+      'RFC 1843, RFC 1843, RFC 1843, RFC 1843',
+    );
+    expect(description(`${rfc}${draft}; ${errata}<br/>${rfc}`)).toBe(
+      'RFC 1843, draft-example-01; RFC Errata 1752\nRFC 1843',
+    );
+    expect(description(`<artwork>  ${rfc}${errata} \n</artwork>`)).toBe('  RFC 18431752 \n');
+    expect(
+      description(
+        '<xref type="rfc-errata" data="23">fix</xref><xref type="uri" data="https://example.org">site</xref><xref type="registry" data="other">link</xref><xref type="text">more</xref><xref type="rfc-errata" data="unknown"/><xref type="note" data="3"/>',
+      ),
+    ).toBe('fix, site (https://example.org), link (other), more, unknown[3]');
+  });
+
+  it('separates a grouped citation from its neighbours without merging different RFCs', () => {
+    const text = description(
+      '<xref type="text">see</xref><xref type="rfc" data="rfc5475" section="6.2" label-format="of"/><xref type="rfc" data="rfc5475" section="3.8" label-format="bare"/><xref type="rfc" data="rfc5477" section="7.1"/><xref type="rfc-errata" data="1"/>',
+    );
+    expect(text).toBe('see, Sections 6.2, 3.8 of RFC 5475, RFC 5477, Section 7.1, RFC Errata 1');
+  });
+
   it('keeps an explicit line break between section citations', () => {
     expect(
       description(
@@ -496,6 +528,37 @@ describe('mixed content', () => {
 });
 
 describe('references', () => {
+  it('keeps field references separate from direct references, including those inside artwork', () => {
+    const record = only(
+      withRecord(
+        '<value>1</value><description><list><li><xref type="rfc" data="RFC 0123">one</xref></li></list><artwork><xref type="rfc" data="rfc456"/></artwork></description><xref type="rfc" data="rfc789"/>',
+      ),
+    );
+    expect(record.references.map((ref) => ref.id)).toEqual(['RFC 789']);
+    expect(record).toMatchObject({
+      fieldReferences: [{ id: 'RFC 123', label: 'one' }, { id: 'RFC 456' }],
+    });
+    expect(record.searchText).toContain(' 123 ');
+  });
+
+  it('scrubs xref attributes before using them in keys, comparisons, URLs or search text', () => {
+    const record = only(
+      withRecord(
+        '<value><xref type="registry" data="secret@example.org">safe</xref></value><description><xref type="draft" data="draft-secret@example.org" section="secret@example.org"/><xref type="rfc" data="rfc1234" section="secret@example.org">see secret@example.org</xref><xref type="rfc-errata" data="secret@example.org"/></description>',
+      ),
+    );
+    expect(JSON.stringify(record)).not.toContain('secret');
+    expect(record).toMatchObject({
+      fieldReferences: [
+        { id: '[email removed]' },
+        { id: '[email removed]', section: '[email removed]' },
+        { id: 'RFC 1234', label: 'see [email removed]', section: '[email removed]' },
+        { id: '[email removed]' },
+      ],
+    });
+    expect(record.fieldReferences?.slice(0, 2).some((ref) => ref.url)).toBe(false);
+  });
+
   it('collects a record direct-child xrefs, person xrefs dropped', () => {
     const record = parse(NESTED_XML).subregistries[0]?.records[0];
     expect(record?.references).toEqual([

@@ -63,6 +63,16 @@ const call = (input: Record<string, unknown>) => callTool(lookupPen, input);
 const entries = (out: Out) => out.structured.enterprises as Entry[];
 const numbers = (out: Out) => entries(out).map((entry) => entry.number);
 
+function advertisedPenPattern() {
+  const pen = z.toJSONSchema(lookupPen.input, { io: 'input' }).properties?.pen;
+  const branch =
+    typeof pen === 'object' &&
+    pen.anyOf?.find((entry) => typeof entry === 'object' && entry.type === 'string');
+  if (typeof branch !== 'object' || typeof branch.pattern !== 'string')
+    throw new Error('PEN string input must advertise its OID pattern.');
+  return new RegExp(branch.pattern);
+}
+
 /** Acme-style fixture where the exact organization match is not first in number order. */
 const RANKING_TEXT = penText([
   penRecord(5, 'Acme Corp'),
@@ -286,11 +296,7 @@ describe('iana_lookup_pen: OID input', () => {
     expect(s.fetches()).toBe(0);
   });
   it('advertises accepted raw case, whitespace, blank and leading-dot forms', () => {
-    const schema = z.toJSONSchema(lookupPen.input, { io: 'input' });
-    const penSchema = schema.properties?.pen;
-    if (!penSchema || typeof penSchema === 'boolean' || typeof penSchema.pattern !== 'string')
-      throw new Error('PEN input schema must advertise a pattern.');
-    const pattern = new RegExp(penSchema.pattern);
+    const pattern = advertisedPenPattern();
     for (const pen of [
       '',
       '  ',
@@ -328,11 +334,7 @@ describe('iana_lookup_pen: OID input', () => {
     it.each([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000])(
       'bounds a %i-character input',
       (size) => {
-        const schema = z.toJSONSchema(lookupPen.input, { io: 'input' });
-        const penSchema = schema.properties?.pen;
-        if (!penSchema || typeof penSchema === 'boolean' || typeof penSchema.pattern !== 'string')
-          throw new Error('PEN input schema must advertise a pattern.');
-        const pattern = new RegExp(penSchema.pattern);
+        const pattern = advertisedPenPattern();
         const firstCpu = size === 320_000 ? measure(pattern, 5_000) : undefined;
         const cpu = measure(pattern, size);
         expect(cpu).toBeLessThan(10_000);
@@ -704,6 +706,9 @@ describe('iana_lookup_pen: input validation', () => {
     ['a non-numeric pen', { pen: 'abc' }],
     ['a pen with trailing text', { pen: '12abc' }],
     ['a negative pen', { pen: '-1' }],
+    ['a negative integer PEN', { pen: -1 }],
+    ['a fractional JSON number', { pen: 1.5 }],
+    ['an integer PEN over the maximum', { pen: 4294967296 }],
     ['a fractional pen', { pen: '1.5' }],
     ['a pen above 4294967295', { pen: '4294967296' }],
     ['a pen over 10 digits even with zero padding', { pen: '00000000001' }],

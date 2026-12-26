@@ -21,6 +21,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRegistryRecords } from '@/mcp-server/tools/definitions/get-registry-records.tool.js';
+import { lookupPort } from '@/mcp-server/tools/definitions/lookup-port.tool.js';
 import { searchRegistries } from '@/mcp-server/tools/definitions/search-registries.tool.js';
 import {
   LANGUAGE_REGISTRY_URL,
@@ -89,6 +90,140 @@ function boot(id = 'example-parameters', xml = NESTED_XML) {
 const call = (input: Record<string, unknown>) => callTool(getRegistryRecords, input);
 const records = (out: ToolOutcome) => out.structured.records as RecordRow[];
 
+const adjacent = '<xref type="rfc" data="rfc5180"/><xref type="rfc-errata" data="1752"/>';
+const mixedSpecs = `<registry id="mixed"><title>Mixed</title><note>${adjacent}</note>
+  <description>${adjacent}</description>
+  <record><value>1</value><spec>${adjacent}</spec><spec><xref type="rfc" data="rfc1122" section="3.2.1.3"/><xref type="note" data="a"/></spec></record>
+  </registry>`;
+
+it('matches every earlier spelling of repeated citation cells and the whole joined field', async () => {
+  boot('mixed', mixedSpecs);
+  for (const value of [
+    'RFC 51801752',
+    'RFC 1122, Section 3.2.1.3',
+    'RFC 51801752\nRFC 1122, Section 3.2.1.3[a]',
+    'RFC 51801752\nRFC 1122[a]',
+    'RFC 51801752\nRFC 1122a',
+  ]) {
+    const out = await call({ registry: 'mixed', field: 'spec', value, contains: '51801752' });
+    expect(records(out).map((row) => row.value)).toEqual(['1']);
+    expect(out.text).toContain('#### 1');
+  }
+  const partial = await call({ registry: 'mixed', field: 'spec', value: 'RFC 5180' });
+  expect(records(partial)).toEqual([]);
+  expect(partial.text).toContain('No record');
+});
+
+it('renders adjacent references in fields, notes and descriptions and indexes both identifiers', async () => {
+  boot('mixed', mixedSpecs);
+  const fixed = 'RFC 5180, RFC Errata 1752';
+  const joined = `${fixed}\nRFC 1122, Section 3.2.1.3[a]`;
+  for (const value of [fixed, joined]) {
+    const out = await call({ registry: 'mixed', field: 'spec', value, contains: 'RFC 5180 1752' });
+    expect(out.structured).toMatchObject({
+      description: fixed,
+      notes: [{ text: fixed }],
+      records: [
+        {
+          fields: { spec: joined },
+          references: [
+            { type: 'rfc', id: 'RFC 5180' },
+            { type: 'rfc-errata', id: '1752', url: 'https://www.rfc-editor.org/errata/eid1752' },
+            { type: 'rfc', id: 'RFC 1122', section: '3.2.1.3' },
+          ],
+        },
+      ],
+    });
+    expect(out.text.split(fixed)).toHaveLength(4);
+    expect(out.text).toContain(joined);
+    expect(out.text).toContain('- 1752 (rfc-errata) <https://www.rfc-editor.org/errata/eid1752>');
+  }
+});
+
+it('indexes hidden IDs, keeps direct duplicates, and appends distinct nested references before templates', async () => {
+  boot(
+    'refs',
+    `<registry id="refs"><title>Refs</title><xref type="rfc" data="rfc1111"/>
+    <registry id="outer"><registry id="inner"><record><value>1</value>
+      <spec><paragraph><xref type="rfc" data="RFC 01489"/><xref type="rfc" data="rfc5475" section="3">hidden</xref></paragraph></spec>
+      <spec><xref type="rfc" data="RFC05475" section="3">other label</xref><xref type="rfc" data="rfc5475" section="4">later</xref><xref type="note" data="2"/></spec>
+      <xref type="note" data="1"/><xref type="rfc" data="rfc1489"/><xref type="rfc" data="rfc1489"/>
+      <file type="template">example/file</file>
+    </record><record><value>2</value><description><list><li><xref type="rfc" data="rfc5475">second</xref></li></list></description></record>
+    </registry></registry></registry>`,
+  );
+  const args = { registry: 'refs', subregistry: 'inner', contains: 'RFC 5475', limit: 1 };
+  const first = await call(args);
+  expect(first.structured.totalCount).toBe(2);
+  expect(records(first)[0]?.references).toMatchObject([
+    { type: 'note', id: '1' },
+    { type: 'rfc', id: 'RFC 1489' },
+    { type: 'rfc', id: 'RFC 1489' },
+    { type: 'rfc', id: 'RFC 5475', section: '3', label: 'hidden' },
+    { type: 'rfc', id: 'RFC 5475', section: '4', label: 'later' },
+    { type: 'uri', label: 'template', url: 'https://www.iana.org/assignments/refs/example/file' },
+  ]);
+  expect(first.text).toContain('other label, later[2]');
+  expect(first.text).toContain('- RFC 5475 (rfc) §3 — hidden');
+  expect(first.text).toContain('- RFC 5475 (rfc) §4 — later');
+  expect(first.text).toContain('<https://www.iana.org/assignments/refs/example/file>');
+  const next = await call({ ...args, cursor: first.structured.next_cursor });
+  expect(records(next)[0]?.references).toMatchObject([{ id: 'RFC 5475', label: 'second' }]);
+  expect(next.text).toContain('- RFC 5475 (rfc) — second');
+  expect(next.structured.next_cursor).toBeUndefined();
+  expect(
+    records(
+      await call({ registry: 'refs', subregistry: 'inner', field: 'spec', value: 'RFC 5475' }),
+    ),
+  ).toEqual([]);
+});
+
+it('limits hidden citation matches to the generic reader on a shared port registry', async () => {
+  const registry = 'service-names-port-numbers';
+  boot(
+    registry,
+    `<registry id="${registry}"><title>Ports</title>
+    <record><name>example</name><protocol>tcp</protocol><number>8080</number>
+    <description><xref type="rfc" data="rfc5432">definition</xref></description>
+    <xref type="rfc" data="rfc1234"/></record></registry>`,
+  );
+  const generic = await call({ registry, contains: '5432' });
+  expect(records(generic)[0]?.references.map((ref) => ref.id)).toEqual(['RFC 1234', 'RFC 5432']);
+  expect(generic.text).toContain('RFC 5432 (rfc) — definition');
+  const hit = await callTool(lookupPort, { keyword: 'definition' });
+  expect(hit.structured.assignments).toMatchObject([{ references: [{ id: 'RFC 1234' }] }]);
+  expect(hit.text).not.toContain('5432');
+  for (const keyword of ['5432', '543']) {
+    const miss = await callTool(lookupPort, { keyword });
+    expect(miss.structured.assignments).toEqual([]);
+    expect(miss.text).toContain('No assignment matched');
+  }
+});
+
+it('keeps excluded data out of reference lists, field text and whole-token search', async () => {
+  boot(
+    'safe',
+    `<registry id="safe"><title>Safe</title><record><value>1</value>
+    <contact><xref type="rfc" data="rfc1234">private</xref></contact>
+    <description><list><li><assignee><xref type="text">private</xref></assignee>
+    <xref type="person" data="private">private</xref><xref type="uri" data="mailto:private@example.org">private</xref>
+    <xref type="uri" data="https://example.org/?to=private@example.org">public</xref>
+    <xref type="rfc" data="rfc123" section="private@example.org">see private@example.org</xref>
+    </li></list></description></record></registry>`,
+  );
+  const page = await call({ registry: 'safe' });
+  expect(JSON.stringify(page.result)).not.toContain('private');
+  expect(records(page)[0]?.references).toMatchObject([
+    { id: 'https://example.org/?to=[email removed]' },
+    { id: 'RFC 123', section: '[email removed]', label: 'see [email removed]' },
+  ]);
+  for (const contains of ['private', '1234']) {
+    const miss = await call({ registry: 'safe', contains });
+    expect(records(miss)).toEqual([]);
+    expect(miss.text).toContain('No record');
+  }
+});
+
 it('keeps inline citation sections and the former note and repeated-field spellings', async () => {
   boot(
     'citations',
@@ -117,6 +252,9 @@ it('keeps inline citation sections and the former note and repeated-field spelli
   const page = await call({ ...args, limit: 2 });
   expect(records(page)[1]?.fields.spec).toBe('Sections 6.2, 3.8, 7.1 of RFC 5475');
   expect(page.text).toContain('Sections 6.2, 3.8, 7.1 of RFC 5475');
+  expect(records(page)[1]?.references.map((ref) => ref.section)).toEqual(['6.2', '3.8', '7.1']);
+  for (const section of ['6.2', '3.8', '7.1'])
+    expect(page.text).toContain(`RFC 5475 (rfc) §${section}`);
   const next = await call({ ...args, limit: 2, cursor: page.structured.next_cursor });
   expect(records(next)[0]?.fields.spec).toBe('RFC 8880, RFC 7050 (Section 2.2)');
   expect(next.text).toContain('RFC 8880, RFC 7050 (Section 2.2)');
@@ -468,6 +606,12 @@ describe('iana_get_registry_records: reading one table', () => {
         { type: 'rfc-errata', id: '1234', url: 'https://www.rfc-editor.org/errata/eid1234' },
         { type: 'note', id: 'alpha-1' },
         { type: 'text', id: 'Informal reference' },
+        {
+          type: 'rfc',
+          id: 'RFC 8446',
+          section: '4.2',
+          url: 'https://www.rfc-editor.org/rfc/rfc8446.html',
+        },
       ],
       registered: '2019-04-01',
     });

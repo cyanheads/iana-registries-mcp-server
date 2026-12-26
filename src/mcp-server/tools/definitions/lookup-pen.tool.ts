@@ -22,8 +22,8 @@ import {
 } from '../shared/list-enrichment.js';
 import { inline, sourceLines } from '../shared/markdown.js';
 import {
-  blankAsUnset,
   limitInput,
+  normalizedInput,
   offsetInput,
   optionalSearchInput,
   SourceSchema,
@@ -100,11 +100,32 @@ export const lookupPen = tool('iana_lookup_pen', {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     // Refinement gives readable syntax errors; metadata advertises the same raw grammar.
-    pen: blankAsUnset(z.string().refine(validPen, PEN_SYNTAX_HINT).optional())
-      .meta({ pattern: RAW_PEN_PATTERN.source })
-      .describe(
-        `Enterprise number, 0–${MAX_PEN}, or an OID under ${ENTERPRISE_ARC} naming it, e.g. "1.3.6.1.4.1.32473.1.2". A leading dot, case-insensitive iso.3.6.1.4.1, iso.org.dod.internet.private.enterprise(s), enterprises, and SNMPv2-SMI::enterprises prefixes are accepted. Pass this or organization, not both.`,
-      ),
+    pen: normalizedInput(
+      z
+        .string()
+        .refine(validPen, PEN_SYNTAX_HINT)
+        .optional()
+        .meta({ pattern: RAW_PEN_PATTERN.source }),
+      (value) => {
+        if (typeof value === 'string') return value.trim() || undefined;
+        return typeof value === 'number' &&
+          Number.isInteger(value) &&
+          value >= 0 &&
+          value <= MAX_PEN
+          ? String(value)
+          : value;
+      },
+      {
+        type: undefined,
+        pattern: undefined,
+        anyOf: [
+          { type: 'integer', minimum: 0, maximum: MAX_PEN },
+          { type: 'string', pattern: RAW_PEN_PATTERN.source },
+        ],
+      },
+    ).describe(
+      `Enterprise number, 0–${MAX_PEN}, or an OID under ${ENTERPRISE_ARC} naming it, e.g. "1.3.6.1.4.1.32473.1.2". A leading dot, case-insensitive iso.3.6.1.4.1, iso.org.dod.internet.private.enterprise(s), enterprises, and SNMPv2-SMI::enterprises prefixes are accepted. Pass this or organization, not both.`,
+    ),
     organization: optionalSearchInput().describe(
       'Words matched as whole tokens against the names of assigned entries, e.g. "cisco systems"; look up a number with pen to see a reserved or unassigned one. Pass this or pen, not both.',
     ),

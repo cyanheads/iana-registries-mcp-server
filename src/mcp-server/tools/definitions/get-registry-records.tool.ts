@@ -44,11 +44,12 @@ import {
 } from '../shared/markdown.js';
 import { type Holder, matchRegistryRecords } from '../shared/registry-record-match.js';
 import {
-  blankAsUnset,
   limitInput,
+  optionalSearchInput,
   ReferenceSchema,
+  rawStringInput,
   SourceSchema,
-  searchWords,
+  trimmedStringInput,
 } from '../shared/schemas.js';
 
 /** A registry id or an iana.org/assignments URL (optionally with a `#<sub-registry>` fragment). */
@@ -56,6 +57,15 @@ const REGISTRY_INPUT =
   /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}|https?:\/\/(?:www\.)?iana\.org\/assignments\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(?:\/[^\s#]*)?(?:#[A-Za-z0-9_][A-Za-z0-9_.-]{0,99})?)$/;
 const REGISTRY_URL =
   /^https?:\/\/(?:www\.)?iana\.org\/assignments\/([A-Za-z0-9_][A-Za-z0-9_.-]{0,63})(?:\/[^\s#]*)?(?:#([A-Za-z0-9_][A-Za-z0-9_.-]{0,99}))?$/;
+const SUBREGISTRY_INPUT = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+
+/** Only the trimmed text counts against the limit. Keep whitespace-only form fields valid. */
+function optionalFilter(max: number) {
+  return rawStringInput(
+    z.string().max(max).optional(),
+    new RegExp(String.raw`^\s*(?:\S(?:[\s\S]{0,${max - 2}}\S)?\s*)?$`),
+  );
+}
 
 /** Ids IANA publishes only as plain text, each read by a curated tool. A `Map`, so a caller's id never reaches an object prototype. */
 const PLAIN_TEXT_REGISTRIES: ReadonlyMap<string, { file: string; tool: string; example?: string }> =
@@ -91,9 +101,11 @@ function toRecordOutput(entry: RegistryRecord, valueField: string | undefined) {
   return {
     ...(key !== undefined ? { value: key } : {}),
     fields: entry.fields,
-    references: entry.templateReferences
-      ? [...entry.references, ...entry.templateReferences]
-      : entry.references,
+    references: [
+      ...entry.references,
+      ...(entry.fieldReferences ?? []),
+      ...(entry.templateReferences ?? []),
+    ],
     ...(entry.registered ? { registered: entry.registered } : {}),
     ...(entry.updated ? { updated: entry.updated } : {}),
   };
@@ -281,33 +293,29 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     'Read records from any IANA XML registry by id, e.g. registry "tls-parameters" with subregistry "tls-parameters-4" (TLS Cipher Suites), "protocol-numbers", "http-methods", or "cbor-tags"; an iana.org/assignments URL also works. Filter with `value` on the key column or the column `field` names: signed decimal points match exact cells, inclusive ranges and strict open bounds; scalar 0x points also compare with decimal cells and established bare-hex columns. Two-byte 0x points match byte-pair ranges and wildcards with their width preserved. Address fields compare IPv4 and IPv6 points and prefixes with covering blocks, narrowest first. An implicit range-only key match yields a miss and a field pointer when another column holds the value exactly. Filter with `contains` for words in any field; records with an equal field come first. When a registry has several sub-registries and none is given, the response lists them instead of records; a table that nests tables lists them too. Field names are the registry\'s XML element names (e.g. "rec" is the Recommended column). Large registries page through `cursor`. Find ids with iana_search_registries.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    registry: z
-      .preprocess(
-        (value) => (typeof value === 'string' ? value.trim() : value),
-        z.string().max(200).regex(REGISTRY_INPUT),
-      )
-      .describe(
-        'Registry id, e.g. "tls-parameters", or its https://www.iana.org/assignments/<id> URL (a #fragment selects the sub-registry when subregistry is unset).',
-      ),
-    subregistry: blankAsUnset(
-      z
-        .string()
-        .regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/)
-        .optional(),
+    registry: trimmedStringInput(
+      z.string().max(200).regex(REGISTRY_INPUT),
+      new RegExp(String.raw`^\s*(?=\S{1,200}\s*$)${REGISTRY_INPUT.source.slice(1, -1)}\s*$`),
+    ).describe(
+      'Registry id, e.g. "tls-parameters", or its https://www.iana.org/assignments/<id> URL (a #fragment selects the sub-registry when subregistry is unset).',
+    ),
+    subregistry: rawStringInput(
+      z.string().regex(SUBREGISTRY_INPUT).optional(),
+      new RegExp(String.raw`^\s*(?:${SUBREGISTRY_INPUT.source.slice(1, -1)}\s*)?$`),
     ).describe(
       'Sub-registry id, case-insensitive, e.g. "tls-parameters-4". Omit to read the only sub-registry, or to list them when there are several.',
     ),
-    value: blankAsUnset(z.string().max(100).optional()).describe(
+    value: optionalFilter(100).describe(
       'Match the key column named by value_field (value, else number, else first column), or field when set; case and whitespace are ignored. Signed decimal points compare without precision loss with exact integers, inclusive a-b or a to b ranges, and strict less than / greater than bounds. Decimal input never gains hexadecimal meaning. One 0x token also compares numerically with decimal cells and ranges; bare hex is recognized only in ieee-802-numbers-1/type_hex and ppp-numbers-2/value. Hex byte forms keep their written width: 0x1301, {0x13,0x01}, and 0x13 0x01 find 0x13,0x01; 0x0013 finds 0x00,0x13 but 0x13 does not. Two-byte points also match 0xHH,0xLL-MM, 0xHH,* and 0xAA-BB,* rows. Scalar hex ranges such as 0x11-0xff and literal range equality remain supported. In address, addr, and prefix columns, an IPv4 or IPv6 point or whole prefix can match a containing block. Repeated XML field elements can match individually. An implicit range-only match with an exact alternate-column hit returns a miss naming field; explicit field selection is authoritative.',
     ),
-    field: blankAsUnset(z.string().max(100).optional()).describe(
+    field: optionalFilter(100).describe(
       'Column for value to match instead of the key column, case-insensitive, one of the names in columns: e.g. "type" for a DNS RR type mnemonic, or "name" for every row of a service name. Ignored without value.',
     ),
-    contains: blankAsUnset(searchWords().optional()).describe(
+    contains: optionalSearchInput().describe(
       'Words matched as whole tokens against every field and reference id, e.g. "chacha20". Outside address lookups, records with a field equal to the words come first.',
     ),
     limit: limitInput(MAX_RESULTS, 25),
-    cursor: blankAsUnset(z.string().max(1_000).optional()).describe(
+    cursor: optionalFilter(1_000).describe(
       'next_cursor from the previous page; reuse it only with the same registry, subregistry, value, field, and contains.',
     ),
   }),
@@ -375,7 +383,9 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
               .describe('Whole values keyed by XML element name.'),
             references: z
               .array(ReferenceSchema)
-              .describe('Record references and registration template links.'),
+              .describe(
+                'Direct references, distinct citations from fields, then registration template links.',
+              ),
             registered: z.string().optional().describe('Registration date.'),
             updated: z.string().optional().describe('Last-updated date.'),
             cut_fields: z

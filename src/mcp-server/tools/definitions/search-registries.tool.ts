@@ -19,7 +19,13 @@ import {
   offsetPage,
 } from '../shared/list-enrichment.js';
 import { inline, sourceLines, url } from '../shared/markdown.js';
-import { limitInput, offsetInput, SourceSchema, searchWords } from '../shared/schemas.js';
+import {
+  limitInput,
+  offsetInput,
+  SourceSchema,
+  searchWords,
+  trimmedStringInput,
+} from '../shared/schemas.js';
 
 function toRegistry(entry: IndexEntry) {
   return {
@@ -43,11 +49,9 @@ export const searchRegistries = tool('iana_search_registries', {
     'Find IANA protocol registries and sub-registries by keyword over their titles and protocol categories, e.g. "tls cipher", "dns resource record", "protocol numbers". Returns the registry and sub-registry ids that iana_get_registry_records reads, with registration procedure and defining documents. Covers every registry linked from the IANA protocol registries index.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    query: z
-      .preprocess((value) => (typeof value === 'string' ? value.trim() : value), searchWords())
-      .describe(
-        'Words matched as whole tokens, singular or plural, against registry titles, categories, and ids, e.g. "tls cipher". An exact registry or sub-registry id ranks first, then the closest titles.',
-      ),
+    query: trimmedStringInput(searchWords(), /^\s*\S[\s\S]{0,98}\S\s*$/).describe(
+      'Words matched as whole tokens, singular or plural, against registry titles, categories, and ids, e.g. "tls cipher". An exact registry or sub-registry id ranks first, then the closest titles.',
+    ),
     limit: limitInput(MAX_RESULTS, 15),
     offset: offsetInput(),
   }),

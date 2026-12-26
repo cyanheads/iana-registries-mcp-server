@@ -32,7 +32,7 @@ const TEXT = '#text';
 const ASSIGNMENTS = 'https://www.iana.org/assignments/';
 
 /** Elements that hold person data; skipped wherever they appear. */
-const DROPPED = new Set(['people', 'expert', 'assignee', 'contact']);
+const DROPPED = new Set(['people', 'person', 'expert', 'assignee', 'contact']);
 
 /** Block-level mixed-content elements, rendered on their own lines. */
 const BLOCKS = new Set(['list', 'li']);
@@ -85,13 +85,12 @@ function cleanText(raw: string): string {
 }
 
 interface Citation {
-  id: string;
   label: string;
-  section: string | undefined;
+  ref: Reference;
   style: string | undefined;
 }
 
-/** Prose fragments, RFC citations, note anchors, artwork, and paragraph boundaries. */
+/** Prose fragments, independent citations, note anchors, artwork, and paragraph boundaries. */
 type TextPiece =
   | string
   | { citation: Citation }
@@ -101,7 +100,7 @@ type TextPiece =
   | null;
 
 interface TextContext {
-  recordField?: true;
+  fieldReferences?: Reference[];
   registryTarget?: (id: string) => void;
 }
 
@@ -118,15 +117,13 @@ function collect(nodes: readonly XNode[], out: TextPiece[], context?: TextContex
       const attrs = attrsOf(node);
       const ref = parseReference(attrs, label);
       if (!ref) continue;
-      if (ref.type === 'registry') context?.registryTarget?.(ref.id);
-      if (ref.type === 'note' && context?.recordField && (!label || label === ref.id)) {
-        out.push({ anchor: ref.id });
-      } else if (ref.type === 'rfc' && context?.recordField) {
-        out.push({
-          citation: { id: ref.id, section: ref.section, label, style: attrs['label-format'] },
-        });
+      if (ref.type === 'registry' && ref.url) context?.registryTarget?.(ref.id);
+      if (ref.type === 'note') {
+        if (context?.fieldReferences && (!label || label === ref.id)) out.push({ anchor: ref.id });
+        else out.push(label || ref.id);
       } else {
-        out.push(inlineXref(ref, label));
+        context?.fieldReferences?.push(ref);
+        out.push({ citation: { ref, label, style: attrs['label-format'] } });
       }
       continue;
     }
@@ -136,8 +133,7 @@ function collect(nodes: readonly XNode[], out: TextPiece[], context?: TextContex
     }
     if (tag === 'artwork') {
       const artwork: TextPiece[] = [];
-      const registryTarget = context?.registryTarget;
-      collect(childrenOf(node, tag), artwork, registryTarget ? { registryTarget } : undefined);
+      collect(childrenOf(node, tag), artwork, context);
       out.push({
         literal: artwork.map((part) => pieceText(part) ?? '\n\n').join(''),
       });
@@ -171,7 +167,7 @@ function pieceText(piece: TextPiece): string | undefined {
   if (piece === LINE_BREAK) return '\n';
   if (piece && 'literal' in piece) return piece.literal;
   if (piece && 'anchor' in piece) return piece.anchor;
-  if (piece && 'citation' in piece) return piece.citation.label || piece.citation.id;
+  if (piece && 'citation' in piece) return inlineXref(piece.citation.ref, piece.citation.label);
   return;
 }
 
@@ -179,19 +175,22 @@ function citationOf(piece: TextPiece | undefined): Citation | undefined {
   return piece && typeof piece === 'object' && 'citation' in piece ? piece.citation : undefined;
 }
 
-function renderCitation(citation: Citation, sections: string[]): string {
-  if (citation.label || sections.length === 0) return citation.label || citation.id;
+function renderCitation({ ref, label, style }: Citation, sections: string[]): string {
+  if (label || sections.length === 0) return label || ref.id;
   const list = sections.join(', ');
-  if (citation.style === 'bare') return list;
+  if (style === 'bare') return list;
   const locator = `${sections.length === 1 ? 'Section' : 'Sections'} ${list}`;
-  if (citation.style === 'of') return `${locator} of ${citation.id}`;
-  if (citation.style === 'parens') return `${citation.id} (${locator})`;
-  return `${citation.id}, ${locator}`;
+  if (style === 'of') return `${locator} of ${ref.id}`;
+  if (style === 'parens') return `${ref.id} (${locator})`;
+  return `${ref.id}, ${locator}`;
 }
+
+/** Earlier exact cells had bare notes, then brackets, then RFC sections but fused adjacent ids. */
+const PRIOR_MODES = ['legacy', 'bracketed', 'sectioned'] as const;
 
 function renderPieces(
   pieces: readonly TextPiece[],
-  mode: 'display' | 'previous' | 'legacy' = 'display',
+  mode: 'display' | (typeof PRIOR_MODES)[number] = 'display',
 ): string {
   const blocks: string[] = [];
   let prose: string[] = [];
@@ -207,33 +206,40 @@ function renderPieces(
     else if (part && 'anchor' in part)
       prose.push(mode === 'legacy' ? part.anchor : `[${part.anchor}]`);
     else if (part && 'citation' in part) {
-      const { citation } = part;
-      if (mode !== 'display') {
-        prose.push(citation.label || citation.id);
+      const { ref, label, style } = part.citation;
+      const previous = citationOf(pieces[index - 1])?.ref;
+      const sectionPair =
+        previous?.type === 'rfc' && ref.type === 'rfc' && (previous.section || ref.section);
+      if ((mode === 'display' && previous) || (mode === 'sectioned' && sectionPair))
+        prose.push(', ');
+      if (mode === 'display' && ref.type === 'rfc-errata' && !label && ref.url) {
+        prose.push(`RFC Errata ${ref.id}`);
         continue;
       }
-      const previous = citationOf(pieces[index - 1]);
-      if (previous && (previous.section || citation.section)) prose.push(', ');
-      const sections = citation.section ? [citation.section] : [];
+      if (ref.type !== 'rfc' || mode === 'legacy' || mode === 'bracketed') {
+        prose.push(inlineXref(ref, label));
+        continue;
+      }
+      const sections = ref.section ? [ref.section] : [];
       // Adjacent bare locators of the same document inherit the citation's label format.
-      if (citation.section && !citation.label && citation.style !== 'bare') {
+      if (ref.section && !label && style !== 'bare') {
         for (let following = index + 1; following < pieces.length; following++) {
           const next = pieces[following];
           if (typeof next === 'string' && !next.trim()) continue;
           const bare = citationOf(next);
           if (
-            !bare ||
-            bare.id !== citation.id ||
+            bare?.ref.type !== 'rfc' ||
+            bare.ref.id !== ref.id ||
             bare.style !== 'bare' ||
-            !bare.section ||
+            !bare.ref.section ||
             bare.label
           )
             break;
-          sections.push(bare.section);
+          sections.push(bare.ref.section);
           index = following;
         }
       }
-      prose.push(renderCitation(citation, sections));
+      prose.push(renderCitation(part.citation, sections));
     } else {
       flush();
       if (part && 'literal' in part && part.literal) blocks.push(part.literal);
@@ -243,44 +249,36 @@ function renderPieces(
   return blocks.join('\n\n');
 }
 
-const RECORD_FIELD_CONTEXT: TextContext = { recordField: true };
-
 interface MarkedField {
-  alternatives: string[];
+  bare: string[];
   display: string;
-  legacy: string;
-  previous: string;
+  prior: string[];
 }
 
 /** Keep each cell's old spelling and remove only structurally trailing note anchors. */
-function recordField(nodes: readonly XNode[]): string | MarkedField {
+function recordField(nodes: readonly XNode[], context: TextContext): string | MarkedField {
   const pieces: TextPiece[] = [];
-  collect(nodes, pieces, RECORD_FIELD_CONTEXT);
+  collect(nodes, pieces, context);
   const display = renderPieces(pieces);
-  const previous = pieces.some(citationOf) ? renderPieces(pieces, 'previous') : display;
   const lastAnchor = pieces.findLastIndex(
     (piece) => piece !== null && typeof piece === 'object' && 'anchor' in piece,
   );
-  if (lastAnchor < 0)
-    return display === previous
-      ? display
-      : { display, previous, legacy: previous, alternatives: [] };
+  if (lastAnchor < 0 && !pieces.some(citationOf)) return display;
+  const prior = PRIOR_MODES.map((mode) => renderPieces(pieces, mode));
+  if (lastAnchor < 0) {
+    return prior.every((text) => text === display) ? display : { display, prior, bare: [] };
+  }
   const lastText = pieces.findLastIndex((piece) =>
     typeof piece === 'string'
       ? !!piece.trim()
       : piece !== null && piece !== LINE_BREAK && !('anchor' in piece),
   );
-  const alternatives: string[] = [];
+  const bare: string[] = [];
   if (lastText < lastAnchor) {
-    const bare = pieces.slice(0, lastText + 1);
-    alternatives.push(renderPieces(bare, 'previous'), renderPieces(bare));
+    const body = pieces.slice(0, lastText + 1);
+    bare.push(renderPieces(body, 'bracketed'), renderPieces(body, 'sectioned'), renderPieces(body));
   }
-  return {
-    display,
-    legacy: renderPieces(pieces, 'legacy'),
-    alternatives,
-    previous,
-  };
+  return { display, prior, bare };
 }
 
 /** Inline xref text: the label (plus the target when the label hides it), else the id. */
@@ -302,8 +300,10 @@ export function parseReference(
   label: string,
 ): Reference | undefined {
   const type = attrs.type?.trim().toLowerCase();
-  if (type === 'person') return;
-  const data = (attrs.data ?? '').trim();
+  if (type && DROPPED.has(type)) return;
+  const raw = (attrs.data ?? '').trim();
+  if (/^mailto:/i.test(raw)) return;
+  const data = scrubEmails(raw);
 
   let ref: Reference | undefined;
   switch (type) {
@@ -324,7 +324,9 @@ export function parseReference(
         ref = {
           type: 'draft',
           id: name,
-          url: `https://datatracker.ietf.org/doc/${encodeURIComponent(name)}/`,
+          ...(data === raw
+            ? { url: `https://datatracker.ietf.org/doc/${encodeURIComponent(name)}/` }
+            : {}),
         };
       break;
     }
@@ -333,17 +335,16 @@ export function parseReference(
         ref = {
           type: 'registry',
           id: data,
-          url: `${ASSIGNMENTS}${encodeURIComponent(data)}`,
+          ...(data === raw ? { url: `${ASSIGNMENTS}${encodeURIComponent(data)}` } : {}),
         };
       break;
     case 'uri':
-      if (data && !/^mailto:/i.test(data)) {
+      if (data) {
         // A URL carrying an address cannot keep it and still resolve, so it loses `url`.
-        const id = scrubEmails(data);
         ref = {
           type: 'uri',
-          id,
-          ...(id === data && /^https?:\/\//i.test(data) ? { url: data } : {}),
+          id: data,
+          ...(data === raw && /^https?:\/\//i.test(data) ? { url: data } : {}),
         };
       }
       break;
@@ -360,14 +361,14 @@ export function parseReference(
       if (data) ref = { type: 'note', id: data };
       break;
     default:
-      if (data || label) ref = { type: 'text', id: scrubEmails(data || label) };
+      if (data || label) ref = { type: 'text', id: data || scrubEmails(label) };
   }
   if (!ref) return;
 
   const section = attrs.section?.trim() || SECTION_IN_LABEL.exec(label)?.[1];
-  if (section) ref.section = section;
+  if (section) ref.section = scrubEmails(section);
   if (label && label !== ref.id && labelAddsMore(label, [ref.id, data, 'section', section]))
-    ref.label = label;
+    ref.label = scrubEmails(label);
   return ref;
 }
 
@@ -408,6 +409,19 @@ function parseRange(node: XNode): RegistrationRange | undefined {
   return { range, ...(procedure ? { procedure } : {}), ...(note ? { note } : {}) };
 }
 
+/** A label is prose, not part of the target. Direct references win even when they follow the field. */
+function distinctFieldReferences(direct: Reference[], nested: Reference[]): Reference[] {
+  if (!nested.length) return nested;
+  const key = ({ type, id, section, url }: Reference) => JSON.stringify([type, id, section, url]);
+  const seen = new Set(direct.map(key));
+  return nested.filter((ref) => {
+    const target = key(ref);
+    if (seen.has(target)) return false;
+    seen.add(target);
+    return true;
+  });
+}
+
 /**
  * Parses one record. Field text is email-scrubbed except the key column
  * (`value`, else `number`, else the first field): a key is a registered
@@ -418,10 +432,10 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
   const raw = new Map<string, string>();
   const fieldAttributes = new Map<string, Record<string, string>>();
   const references: Reference[] = [];
+  const nested: Reference[] = [];
+  const context = { fieldReferences: nested };
   let templateReferences: Reference[] | undefined;
-  let alternatives:
-    | Map<string, { legacy: string; previous: string; occurrences: string[] }>
-    | undefined;
+  let alternatives: Map<string, (string | MarkedField)[]> | undefined;
 
   for (const child of childrenOf(node, 'record')) {
     const tag = tagOf(child);
@@ -431,7 +445,7 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
       if (ref) references.push(ref);
       continue;
     }
-    const cell = recordField(childrenOf(child, tag));
+    const cell = recordField(childrenOf(child, tag), context);
     const text = typeof cell === 'string' ? cell : cell.display;
     if (!text) continue;
     const previous = raw.get(tag);
@@ -439,23 +453,8 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
     if (previous !== undefined || typeof cell !== 'string') {
       alternatives ??= new Map();
       const existing = alternatives.get(tag);
-      const legacy = typeof cell === 'string' ? cell : cell.legacy;
-      const prior = typeof cell === 'string' ? cell : cell.previous;
-      const values =
-        typeof cell === 'string'
-          ? [cell]
-          : [cell.display, cell.legacy, cell.previous, ...cell.alternatives];
-      if (existing) {
-        existing.legacy += `\n${legacy}`;
-        existing.previous += `\n${prior}`;
-        existing.occurrences.push(...values);
-      } else {
-        alternatives.set(tag, {
-          legacy: previous === undefined ? legacy : `${previous}\n${legacy}`,
-          previous: previous === undefined ? prior : `${previous}\n${prior}`,
-          occurrences: previous === undefined ? values : [previous, ...values],
-        });
-      }
+      if (existing) existing.push(cell);
+      else alternatives.set(tag, previous === undefined ? [cell] : [previous, cell]);
     }
     columns.add(tag);
     const attrs = attrsOf(child);
@@ -490,11 +489,20 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
         continue;
       }
       const scrub = tag === valueField ? (entry: string) => entry : scrubEmails;
-      const legacy = scrub(other.legacy);
-      const previous = scrub(other.previous);
-      searchFields.push(legacy);
-      if (previous !== text) searchFields.push(text);
-      const values = new Set([legacy, previous, ...other.occurrences.map(scrub)]);
+      // Join like spellings across occurrences. Never split a single cell at a line break.
+      const values = new Set(
+        PRIOR_MODES.map((_, i) =>
+          scrub(other.map((cell) => (typeof cell === 'string' ? cell : cell.prior[i])).join('\n')),
+        ),
+      );
+      values.add(text);
+      searchFields.push(...values);
+      for (const cell of other) {
+        if (typeof cell === 'string') values.add(scrub(cell));
+        else
+          for (const spelling of [cell.display, ...cell.prior, ...cell.bare])
+            values.add(scrub(spelling));
+      }
       values.delete(text);
       values.delete('');
       if (values.size > 0) {
@@ -504,13 +512,16 @@ function parseRecord(node: XNode, columns: Set<string>, rootId: string): Registr
     }
   }
   const { date, updated } = attrsOf(node);
+  const fieldReferences = distinctFieldReferences(references, nested);
   return {
     fields: Object.fromEntries(fields),
     references,
     searchText: toSearchText(
       ...(searchFields ?? fields.values()),
       ...references.map((ref) => ref.id),
+      ...fieldReferences.map((ref) => ref.id),
     ),
+    ...(fieldReferences.length ? { fieldReferences } : {}),
     ...(comparisonValues ? { comparisonValues } : {}),
     ...(templateReferences ? { templateReferences } : {}),
     ...(fieldAttributes.size > 0 ? { fieldAttributes: Object.fromEntries(fieldAttributes) } : {}),
@@ -597,7 +608,6 @@ function parseTable(
   let noteTargets: Set<string> | undefined;
   const noteContext = {
     registryTarget(target: string) {
-      if (scrubEmails(target) !== target) return;
       noteTargets ??= new Set();
       noteTargets.add(target);
     },

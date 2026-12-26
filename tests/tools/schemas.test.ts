@@ -6,16 +6,42 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { describe, expect, it, vi } from 'vitest';
+import { getRegistryRecords } from '@/mcp-server/tools/definitions/get-registry-records.tool.js';
 import { getRfcStatus } from '@/mcp-server/tools/definitions/get-rfc-status.tool.js';
 import { lookupHttpField } from '@/mcp-server/tools/definitions/lookup-http-field.tool.js';
 import { lookupHttpStatus } from '@/mcp-server/tools/definitions/lookup-http-status.tool.js';
 import { lookupLanguageTag } from '@/mcp-server/tools/definitions/lookup-language-tag.tool.js';
 import { lookupMediaType } from '@/mcp-server/tools/definitions/lookup-media-type.tool.js';
+import { lookupPen } from '@/mcp-server/tools/definitions/lookup-pen.tool.js';
 import { lookupPort } from '@/mcp-server/tools/definitions/lookup-port.tool.js';
 import { lookupUriScheme } from '@/mcp-server/tools/definitions/lookup-uri-scheme.tool.js';
+import { searchRegistries } from '@/mcp-server/tools/definitions/search-registries.tool.js';
 import { limitInput, offsetInput, searchWords } from '@/mcp-server/tools/shared/schemas.js';
 
 describe('legacy normalization', () => {
+  it('trims registry arguments before checking lengths and ignores blank filters', () => {
+    expect(
+      getRegistryRecords.input.parse({
+        registry: ' https://www.iana.org/assignments/tls-parameters/#tls-parameters-4 ',
+        subregistry: ' ',
+        contains: '',
+        value: ' 0x1301 ',
+        field: ' value ',
+        cursor: ' '.repeat(1001),
+      }),
+    ).toMatchObject({
+      registry: 'https://www.iana.org/assignments/tls-parameters/#tls-parameters-4',
+      subregistry: undefined,
+      contains: undefined,
+      value: '0x1301',
+      field: 'value',
+      cursor: undefined,
+    });
+    expect(searchRegistries.input.parse({ query: `${' '.repeat(100)}tls` }).query).toBe('tls');
+    expect(getRegistryRecords.input.safeParse({ registry: ' ' }).success).toBe(false);
+    expect(searchRegistries.input.safeParse({ query: ' ' }).success).toBe(false);
+  });
+
   it('normalizes the raw lookup forms before handlers run', () => {
     expect(lookupLanguageTag.input.parse({ tag: ' en_US ' }).tag).toBe('en-US');
     expect(lookupMediaType.input.parse({ type: ' Application/JSON; charset=utf-8 ' }).type).toBe(
@@ -41,6 +67,51 @@ describe('legacy normalization', () => {
 });
 
 describe('advertised raw inputs', () => {
+  it('advertises the registry grammar and trimmed bounds, including optional blanks', () => {
+    const records = z.toJSONSchema(getRegistryRecords.input, { io: 'input' });
+    const search = z.toJSONSchema(searchRegistries.input, { io: 'input' });
+    expect(records.required).toEqual(['registry']);
+    expect(search.required).toEqual(['query']);
+    const url = 'https://iana.org/assignments/tls-parameters/'.padEnd(200, 'x');
+    for (const [key, accepted, rejected] of [
+      [
+        'registry',
+        [' tls-parameters ', ' _6tisch ', ` ${url} `],
+        ['', '  ', `${url}x`, 'https://iana.org.evil/assignments/tls'],
+      ],
+      [
+        'subregistry',
+        ['', '  ', ' tls-parameters-4 ', ` ${'x'.repeat(100)} `],
+        [' a b ', 'x'.repeat(101)],
+      ],
+      ['contains', ['', ' ', ' 漢字 ', ` ${'x'.repeat(100)} `], [' a ', 'x'.repeat(101)]],
+      ['value', [' ', ' x ', ` ${'x'.repeat(100)} `], ['x'.repeat(101)]],
+      ['field', ['', ' x ', ` ${'x'.repeat(100)} `], ['x'.repeat(101)]],
+      ['cursor', [' '.repeat(1001), ` ${'x'.repeat(1000)} `], ['x'.repeat(1001)]],
+      ['query', [' 漢字 ', ` ${'x'.repeat(100)} `], [' ', ' x ', 'x'.repeat(101)]],
+    ] as const) {
+      const schema = (key === 'query' ? search : records).properties?.[key];
+      if (!schema || typeof schema === 'boolean' || !schema.pattern)
+        throw new Error(`Missing pattern for ${key}`);
+      expect(schema.minLength).toBeUndefined();
+      expect(schema.maxLength).toBeUndefined();
+      const pattern = new RegExp(schema.pattern);
+      for (const value of accepted) expect(value, key).toMatch(pattern);
+      for (const value of rejected) expect(value, key).not.toMatch(pattern);
+    }
+  });
+
+  it('offers integer PENs alongside the OID grammar', () => {
+    const pen = z.toJSONSchema(lookupPen.input, { io: 'input' }).properties?.pen;
+    expect(pen).toMatchObject({
+      anyOf: expect.arrayContaining([
+        { type: 'integer', minimum: 0, maximum: 4294967295 },
+        { type: 'string', pattern: expect.any(String) },
+      ]),
+    });
+    expect(pen).not.toHaveProperty('type');
+  });
+
   it.each([
     [lookupLanguageTag.input, 'tag', ' en_US '],
     [lookupMediaType.input, 'type', ' Application/JSON; charset=utf-8 '],
@@ -113,6 +184,55 @@ describe('advertised raw inputs', () => {
 });
 
 describe('schema and clamp switches', () => {
+  it.each(['true', 'false'])(
+    'normalizes integer PENs directly with schema widening %s',
+    async (widen) => {
+      vi.resetModules();
+      vi.stubEnv('IANA_WIDEN_INPUT_SCHEMAS', widen);
+      try {
+        const { lookupPen: pen } = await import(
+          '@/mcp-server/tools/definitions/lookup-pen.tool.js'
+        );
+        for (const number of [0, 2636, 4294967295]) {
+          expect(pen.input.parse({ pen: number, organization: ' ', limit: '1' })).toMatchObject({
+            pen: String(number),
+            limit: 1,
+          });
+        }
+        for (const invalid of [false, null, -1, 1.5, 4294967296, 1e21]) {
+          expect(pen.input.safeParse({ pen: invalid }).success).toBe(false);
+        }
+        if (widen === 'false') {
+          const { getRegistryRecords: records } = await import(
+            '@/mcp-server/tools/definitions/get-registry-records.tool.js'
+          );
+          const { searchRegistries: search } = await import(
+            '@/mcp-server/tools/definitions/search-registries.tool.js'
+          );
+          const strictPen = z.toJSONSchema(pen.input, { io: 'input' }).properties?.pen;
+          expect(strictPen).toMatchObject({ type: 'string', pattern: expect.any(String) });
+          expect(strictPen).not.toHaveProperty('anyOf');
+          const fields = z.toJSONSchema(records.input, { io: 'input' }).properties;
+          expect(fields).toMatchObject({
+            registry: { maxLength: 200, pattern: expect.any(String) },
+            subregistry: { pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$' },
+            contains: { minLength: 2, maxLength: 100 },
+            value: { maxLength: 100 },
+            field: { maxLength: 100 },
+            cursor: { maxLength: 1000 },
+          });
+          expect(z.toJSONSchema(search.input, { io: 'input' }).properties?.query).toMatchObject({
+            minLength: 2,
+            maxLength: 100,
+          });
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+      }
+    },
+  );
+
   it.each([
     ['false', 'true', 100, true],
     ['false', 'false', 100, false],

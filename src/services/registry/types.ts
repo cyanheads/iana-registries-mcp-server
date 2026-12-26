@@ -48,6 +48,8 @@ export interface RegistryRecord {
    * `{ file: { type: 'template', name: 'image/x-emf' } }`. Absent when none did.
    */
   fieldAttributes?: Record<string, Record<string, string>>;
+  /** Distinct non-note field xrefs beyond the direct references, in source order. */
+  fieldReferences?: Reference[];
   /**
    * Field text keyed by XML element name, in record order. Mixed content is
    * flattened (inline xref → its label or id, `<br/>` → newline); repeated
@@ -150,13 +152,7 @@ export interface PenRegistry {
 
 /** Language Subtag Registry `Type` values. */
 export type LanguageSubtagType =
-  | 'language'
-  | 'extlang'
-  | 'script'
-  | 'region'
-  | 'variant'
-  | 'grandfathered'
-  | 'redundant';
+  'language' | 'extlang' | 'script' | 'region' | 'variant' | 'grandfathered' | 'redundant';
 
 /** One record-jar record of the Language Subtag Registry. */
 export interface LanguageRecord {
