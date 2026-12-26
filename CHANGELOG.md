@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-26
+
+Registry records expose citations nested in fields, and RFC status lookups recognize section and appendix references copied from IANA.
+
 ## [0.3.2](changelog/0.3.x/0.3.2.md) — 2026-12-03
 
 Restore registry search and expand lookup and paging support.

@@ -1,6 +1,6 @@
 # iana-registries-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 11:42:44
+Generated on: 2026-12-26 12:09:45
 
 ```text
 iana-registries-mcp-server/
@@ -158,6 +158,7 @@ iana-registries-mcp-server/
 │   │       │   ├── lookup-uri-scheme.tool.ts
 │   │       │   └── search-registries.tool.ts
 │   │       └── shared/
+│   │           ├── document-citation.ts
 │   │           ├── list-enrichment.ts
 │   │           ├── markdown.ts
 │   │           ├── registry-record-match.ts
@@ -273,6 +274,7 @@ iana-registries-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
