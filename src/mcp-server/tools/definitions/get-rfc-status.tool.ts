@@ -21,6 +21,7 @@ import {
 } from '@/services/ietf/ietf-doc-service.js';
 import { type CallBudget, startCallBudget } from '@/services/upstream/call-budget.js';
 import { DATATRACKER_CALL_REQUESTS } from '@/services/upstream/upstream-client.js';
+import { classify, MAX_ID_LENGTH, type Requested, splitIds } from '../shared/document-citation.js';
 import { inline, url } from '../shared/markdown.js';
 import { integerInput, normalizedInput } from '../shared/schemas.js';
 
@@ -31,167 +32,6 @@ const MAX_INPUT_IDS = 1_000;
 
 /** The `failed[].error` of an id the call's Datatracker request limit left unresolved. */
 const REQUEST_LIMIT_MESSAGE = `Not resolved within this call's limit of ${DATATRACKER_CALL_REQUESTS} Datatracker requests. Call iana_get_rfc_status again with this id.`;
-
-/**
- * `ids` preprocess: one string splits on commas, semicolons, and newlines;
- * citation brackets and section qualifiers stay with their document;
- * items are trimmed, a URL loses its query and fragment, blanks are dropped,
- * so the schema validates every normalized item before any work is selected.
- */
-function splitIds(value: unknown): unknown {
-  let items = value;
-  if (typeof items === 'string') {
-    const text = items.trim();
-    if (text.startsWith('[')) {
-      try {
-        items = JSON.parse(text) as unknown;
-      } catch {
-        // A citation label is not a JSON array.
-      }
-    }
-    if (typeof items === 'string') {
-      const parts: string[] = [];
-      let start = 0;
-      let depth = 0;
-      let delimiter = '';
-      for (let i = 0; i <= text.length; i++) {
-        const char = text[i];
-        if (char === '[') depth++;
-        else if (char === ']' && depth > 0) depth--;
-        if (i !== text.length && (depth > 0 || (char !== ',' && char !== ';' && char !== '\n')))
-          continue;
-        const part = text.slice(start, i).trim();
-        const previous = parts.at(-1);
-        if (
-          delimiter === ',' &&
-          /^section\b/i.test(part) &&
-          previous !== undefined &&
-          previous.length <= 200 &&
-          classify(previous).kind !== 'unsupported'
-        ) {
-          parts[parts.length - 1] = `${previous}, ${part}`;
-        } else {
-          parts.push(part);
-        }
-        delimiter = char ?? '';
-        start = i + 1;
-      }
-      items = parts;
-    }
-  }
-  if (!Array.isArray(items)) return items;
-  return items
-    .map((item: unknown) => (typeof item === 'string' ? withoutUrlTail(item.trim()) : item))
-    .filter((item: unknown) => item !== '');
-}
-
-/**
- * A URL (text whose part before its first `?` or `#` holds a `/`) without its
- * query and fragment, which never change the document it names, so a long one
- * does not fail the per-id length limit; any other text as given.
- */
-function withoutUrlTail(item: string): string {
-  const tail = item.search(/[?#]/);
-  return tail > 0 && item.lastIndexOf('/', tail) !== -1 ? item.slice(0, tail) : item;
-}
-
-/** The file extension a URL or file name may carry. */
-const EXTENSION = String.raw`(?:\.(?:html|txt|json|pdf|xml))`;
-
-/** What may end a URL: a trailing slash, then a query or fragment. */
-const URL_END = String.raw`\/?(?:[?#]\S*)?$`;
-
-/** "RFC 9110", "rfc9110", "RFC-9110", "9110", zero-padded forms. */
-const RFC_ID = /^(?:rfc[\s-]?)?0*([1-9]\d{0,4})$/i;
-
-/** An RFC file name, which needs its extension: "rfc2616.txt". */
-const RFC_FILE = new RegExp(String.raw`^rfc0*([1-9]\d{0,4})${EXTENSION}$`, 'i');
-
-/**
- * An RFC's URL on the RFC Editor (`/rfc/`, `/rfc/inline-errata/`, `/info/`, `/errata/`),
- * Datatracker (`/doc/`, `/doc/html/`), ietf.org (`/rfc/`), or tools.ietf.org
- * (`/html/`, `/rfc/`).
- */
-const RFC_URL = new RegExp(
-  String.raw`^(?:https?:\/\/)?(?:(?:www\.)?(?:rfc-editor\.org\/(?:rfc(?:\/inline-errata)?|info|errata)|datatracker\.ietf\.org\/doc(?:\/html)?|ietf\.org\/rfc)|tools\.ietf\.org\/(?:html|rfc))\/rfc0*([1-9]\d{0,4})${EXTENSION}?${URL_END}`,
-  'i',
-);
-
-/** An RFC DOI, bare, prefixed by `doi:`, or on doi.org. */
-const RFC_DOI = /^(?:doi:|https:\/\/doi\.org\/)?10\.17487\/rfc0*([1-9]\d{0,4})$/i;
-
-/** A draft name or file name: "draft-ietf-httpbis-semantics-19", "draft-ietf-httpbis-semantics-19.txt". */
-const DRAFT_NAME = new RegExp(`^(draft-[a-z0-9-]+?)${EXTENSION}?$`, 'i');
-
-/**
- * A draft's URL on Datatracker (`/doc/`, `/doc/html/`, `/doc/id/`),
- * tools.ietf.org (`/html/`, `/id/`), or ietf.org (`/id/`, `/archive/id/`);
- * a `/NN/` revision path segment becomes a `-NN` suffix.
- */
-const DRAFT_URL = new RegExp(
-  String.raw`^(?:https?:\/\/)?(?:datatracker\.ietf\.org\/doc(?:\/html|\/id)?|tools\.ietf\.org\/(?:html|id)|(?:www\.)?ietf\.org\/(?:archive\/)?id)\/(draft-[a-z0-9-]+?)(?:${EXTENSION}|\/(\d{2}))?${URL_END}`,
-  'i',
-);
-
-/** A BCP, STD, or FYI series number: "BCP 14", "bcp14", "BCP-14", "BCP0014". */
-const SERIES = /^(bcp|std|fyi)[\s-]?0*([1-9]\d{0,4})$/i;
-
-/**
- * A series' page on the RFC Editor (`/info/bcp14`) or Datatracker
- * (`/doc/bcp14/`, the `series.datatracker_url` this tool returns).
- */
-const SERIES_URL = new RegExp(
-  String.raw`^(?:https?:\/\/)?(?:(?:www\.)?rfc-editor\.org\/info|datatracker\.ietf\.org\/doc)\/(bcp|std|fyi)0*([1-9]\d{0,4})${EXTENSION}?${URL_END}`,
-  'i',
-);
-
-type Requested = (
-  | { id: string; kind: 'rfc'; number: number }
-  | { id: string; kind: 'draft'; name: string }
-  | { id: string; kind: 'series'; name: string }
-  | { guidance: string; id: string; kind: 'unsupported' }
-) & { sections?: Set<string> };
-
-function classify(raw: string): Requested {
-  let citation = raw;
-  if (citation.startsWith('[') && citation.endsWith(']')) citation = citation.slice(1, -1).trim();
-  const section = /,\s*Section\s+(\d+(?:\.\d+)*)$/i.exec(citation);
-  if (section) citation = citation.slice(0, section.index).trim();
-  if (citation.startsWith('[') && citation.endsWith(']') && !raw.endsWith(']'))
-    citation = citation.slice(1, -1).trim();
-  const sectionNumber = section?.[1];
-  const metadata = sectionNumber ? { sections: new Set([sectionNumber]) } : {};
-  const rfc =
-    RFC_ID.exec(citation) ??
-    RFC_FILE.exec(citation) ??
-    RFC_URL.exec(citation) ??
-    RFC_DOI.exec(citation);
-  if (rfc) {
-    const number = Number(rfc[1]);
-    return { kind: 'rfc', id: `RFC ${number}`, number, ...metadata };
-  }
-  const draft = DRAFT_NAME.exec(citation.replace(/^I-D\./i, 'draft-')) ?? DRAFT_URL.exec(citation);
-  if (draft) {
-    const name = `${draft[1]}${draft[2] ? `-${draft[2]}` : ''}`.toLowerCase();
-    return { kind: 'draft', id: name, name, ...metadata };
-  }
-  const series = SERIES.exec(citation) ?? SERIES_URL.exec(citation);
-  if (series) {
-    const prefix = `${series[1]}`.toLowerCase();
-    const number = Number(series[2]);
-    return {
-      kind: 'series',
-      id: `${prefix.toUpperCase()} ${number}`,
-      name: `${prefix}${number}`,
-      ...metadata,
-    };
-  }
-  return {
-    kind: 'unsupported',
-    id: raw,
-    guidance: `${raw} is not an RFC, Internet-Draft, or BCP/STD/FYI id. Pass an RFC number ("RFC 9110"), a draft name ("draft-ietf-httpbis-semantics-19"), a series number ("BCP 14"), an RFC or draft file name ("rfc9110.txt"), or the URL of an RFC or draft on datatracker.ietf.org, tools.ietf.org, or ietf.org, of an RFC on rfc-editor.org, or of a series at rfc-editor.org/info/ or datatracker.ietf.org/doc/.`,
-  };
-}
 
 /**
  * Datatracker requests an id needs when every read answers first time: an RFC's
@@ -519,8 +359,7 @@ function groupText(group: z.infer<typeof GroupSchema>): string {
   return `${inline(group.acronym)} (${inline(group.name)}, ${inline(group.type)})`;
 }
 
-const documentIdDescription =
-  'One RFC number ("RFC 9110", "9110"), draft name (also I-D.<name>), series number ("BCP 14"), RFC or draft file name, RFC DOI (bare, doi:, or https://doi.org/), RFC Editor errata URL, or a URL of a form the tool description lists. Balanced citation brackets and a trailing ", Section 15.5.5" are accepted; sections are ignored with a notice because only document status is returned. A URL\'s query and fragment are dropped before this 200-character limit applies.';
+const documentIdDescription = `One RFC number ("RFC 9110", "9110"), draft name (also I-D.<name>), series number ("BCP 14"), RFC or draft file name, RFC DOI (bare, doi: with optional space, or HTTP(S) on doi.org or dx.doi.org), RFC Editor errata URL, or a URL listed in the tool description. Citation brackets, "RFC 9110 §15.5.5", "RFC 4452 (Section 3)", "Sections 6.2, 3.8, 7.1 of RFC 5475" and "RFC 9110, Appendix A" are accepted. Appendices and sections are ignored with a notice because only document status is returned. A URL's query and fragment are dropped before this ${MAX_ID_LENGTH}-character limit applies.`;
 
 export const getRfcStatus = tool('iana_get_rfc_status', {
   title: 'Get RFC, Internet-Draft, and series status',
@@ -528,7 +367,10 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ids: normalizedInput(
-      z.array(z.string().max(200).describe(documentIdDescription)).min(1).max(MAX_INPUT_IDS),
+      z
+        .array(z.string().max(MAX_ID_LENGTH).describe(documentIdDescription))
+        .min(1)
+        .max(MAX_INPUT_IDS),
       splitIds,
       {
         type: undefined,
@@ -545,7 +387,7 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
         ],
       },
     ).describe(
-      'Up to 1,000 normalized nonblank RFC, Internet-Draft, or series items; aliases are canonically deduplicated before selecting ten distinct ids. One comma-, semicolon-, or newline-separated string is also accepted. Resubmit the same ids with next_ids_offset as ids_offset to continue.',
+      'Up to 1,000 normalized nonblank RFC, Internet-Draft, or series items; aliases are canonically deduplicated before selecting ten distinct ids. A comma-, semicolon-, or newline-separated string or a JSON-array string also works. In "Sections 3, 4" both numbers are sections. Use a semicolon, newline or separate array item before another bare RFC number. Resubmit the same ids with next_ids_offset as ids_offset to continue.',
     ),
     ids_offset: integerInput(z.number().int().min(0).default(0)).describe(
       'Number of canonically distinct ids to skip, default 0. Pass next_ids_offset with the same original ids to continue; retry failed ids separately.',
@@ -640,7 +482,7 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
       .string()
       .optional()
       .describe(
-        "Set when selected document citations carried ignored section qualifiers, ids were left unresolved at the call's Datatracker request limit, or Datatracker fields (stream and group, or series membership) were unavailable for some RFCs.",
+        "Set when selected citations carried ignored sections or appendices, ids were left unresolved at the call's Datatracker request limit, or Datatracker fields (stream and group, or series membership) were unavailable for some RFCs.",
       ),
   },
   errors: [
@@ -673,19 +515,18 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
   async handler(input, ctx) {
     const budget = startCallBudget(ctx, { datatracker: DATATRACKER_CALL_REQUESTS });
     const seen = new Map<string, Requested>();
-    const distinct = input.ids.map(classify).filter((requested) => {
+    for (const id of input.ids) {
+      const requested = classify(id);
       const key = `${requested.kind}:${requested.id.toLowerCase()}`;
       const previous = seen.get(key);
-      if (previous) {
-        for (const section of requested.sections ?? []) {
-          previous.sections ??= new Set();
-          previous.sections.add(section);
-        }
-        return false;
+      if (!previous) {
+        seen.set(key, requested);
+      } else if (requested.locators) {
+        previous.locators ??= new Set();
+        for (const locator of requested.locators) previous.locators.add(locator);
       }
-      seen.set(key, requested);
-      return true;
-    });
+    }
+    const distinct = [...seen.values()];
     const requests = distinct.slice(input.ids_offset, input.ids_offset + MAX_IDS);
     const end = input.ids_offset + requests.length;
     const deferred_count = Math.max(0, distinct.length - end);
@@ -777,9 +618,10 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
       seriesUnavailable.length > 0 &&
         `Series membership was unavailable for ${seriesUnavailable.join(', ')}, so is_also is left out; status and relations still answered.`,
       ...requests.flatMap((requested) =>
-        [...(requested.sections ?? [])].map(
-          (section) =>
-            `Section ${section} of ${requested.id} was ignored; this tool returns document-level status.`,
+        Array.from(
+          requested.locators ?? [],
+          (locator) =>
+            `${locator} of ${requested.id} was ignored; this tool returns document-level status.`,
         ),
       ),
     ].filter(Boolean);

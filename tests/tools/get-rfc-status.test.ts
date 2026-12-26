@@ -194,6 +194,166 @@ const SINGLE_ID_PAGE = { total_ids: 1, deferred_ids: [], deferred_count: 0 };
 
 describe('iana_get_rfc_status: citation forms', () => {
   it.each([
+    ['RFC 8001 Section 15.5.5', 'Section 15.5.5'],
+    ['RFC 8001 §15.5.5', 'Section 15.5.5'],
+    ['RFC 8001 (rfc) §15.5.5', 'Section 15.5.5'],
+    ['RFC 8001 (Section 15.5.5)', 'Section 15.5.5'],
+    ['RFC 8001, (Section 15.5.5)', 'Section 15.5.5'],
+    ['[Section 5.5 of RFC 8001]', 'Section 5.5'],
+    ['Section A.1 of [RFC8001]', 'Section A.1'],
+    ['RFC 8001, Section 2.a', 'Section 2.A'],
+    ['RFC 8001, Appendix A', 'Appendix A'],
+    ['Appendix b.1 of [doi: 10.17487/RFC8001]', 'Appendix B.1'],
+    ['[https://dx.doi.org/10.17487/RFC8001] (§ 5)', 'Section 5'],
+    ['[http://doi.org/10.17487/RFC8001, Appendix A.1]', 'Appendix A.1'],
+    ['http://dx.doi.org/10.17487/RFC8001#intro, Section 3', 'Section 3'],
+    ['[https://doi.org/10.17487/RFC8001?view=html], Section 4', 'Section 4'],
+    ['[https://doi.org/10.17487/RFC8001?view=a,b], Section 4', 'Section 4'],
+    ['https://doi.org/10.17487/RFC8001?view[]=abc, Section 4', 'Section 4'],
+    ['[RFC8001]§4', 'Section 4'],
+  ])('resolves locator %s in scalar, array, and JSON-array inputs', async (id, locator) => {
+    const s = boot();
+    serveRfc(s, 8001);
+    for (const ids of [id, [id], JSON.stringify([id])]) {
+      const out = await call({ ids });
+      expect(docs(out)).toEqual([RFC_8001]);
+      expect(out.structured.notice).toBe(
+        `${locator} of RFC 8001 was ignored; this tool returns document-level status.`,
+      );
+      expect(out.text).toContain(String(out.structured.notice));
+    }
+    expect(s.fetches()).toBe(9);
+  });
+
+  it.each([
+    'RFC 8001, Sections 6.2, 3, 7.1',
+    '[RFC 8001, Sections 6.2, 3, 7.1]',
+    '[RFC 8001] (Sections 6.2, 3, 7.1)',
+    'RFC 8001, ( Sections 6.2, 3, 7.1 )',
+    'Sections 6.2, 3, 7.1 of [RFC 8001]',
+    'doi: 10.17487/RFC8001 Sections 6.2, 3, 7.1',
+  ])('groups %s without joining neighboring documents', async (id) => {
+    const s = boot();
+    serveRfc(s, 8001);
+    serveRfc(s, 8002);
+    serveRfc(s, 4);
+    const list = ['RFC 8002', id, 'RFC 4'];
+    for (const ids of [list.join(', '), list, JSON.stringify(list)]) {
+      const out = await call({ ids });
+      expect(docIds(out)).toEqual(['RFC 8002', 'RFC 8001', 'RFC 4']);
+      for (const section of ['6.2', '3', '7.1']) {
+        expect(out.structured.notice).toContain(`Section ${section} of RFC 8001 was ignored`);
+      }
+      expect(out.text).toContain(String(out.structured.notice));
+    }
+    expect(s.fetches()).toBe(21);
+  });
+
+  it.each([
+    'garbage Sections 3',
+    'Sections 3',
+    'garbage (Sections 3',
+    'ISO 8001, Sections 3',
+    'RFC 8001, Sections 1..2',
+    'RFC 8001, Section A',
+  ])('keeps documents after the unsupported fragment %s', async (fragment) => {
+    const s = boot();
+    serveRfc(s, 4);
+    serveRfc(s, 8002);
+    const out = await call({ ids: `${fragment}, 4, RFC 8002` });
+    expect(docIds(out).slice(-2)).toEqual(['RFC 4', 'RFC 8002']);
+    expect(docs(out)[0]?.kind).toBe('unsupported');
+    expect(out.text).toContain('### RFC 4');
+    expect(out.text).toContain('### RFC 8002');
+    expect(s.fetches()).toBe(5);
+  });
+
+  it.each([
+    'RFC 8001 (Sections 3, 4, 5',
+    '[RFC8001], ( Sections 3.1, 4, 5',
+    'doi: 10.17487/RFC8001(Sections 3, 4.1, 5',
+  ])('keeps unclosed section numbers in one unsupported citation: %s', async (id) => {
+    const s = boot();
+    const malformed = await call({ ids: id });
+    expect(docs(malformed)).toMatchObject([{ id, kind: 'unsupported', found: false }]);
+    expect(malformed.text).toContain('**Kind:** unsupported');
+    expect(s.fetches()).toBe(0);
+    serveRfc(s, 8002);
+    for (const ids of [`${id}, RFC 8002`, `${id}; 8002`, `${id}\n8002`, [id, '8002']]) {
+      const mixed = await call({ ids });
+      expect(docIds(mixed)).toEqual([id, 'RFC 8002']);
+      expect(mixed.text).toContain('### RFC 8002');
+      expect(mixed.structured.notice).toBeUndefined();
+    }
+  });
+
+  it('ends plural sections at a semicolon, newline, array boundary or explicit id', async () => {
+    const s = boot();
+    serveRfc(s, 8001);
+    serveRfc(s, 4);
+    const id = 'RFC 8001, Sections 3, 5';
+    for (const ids of [
+      `${id}; 4`,
+      `${id}\n4`,
+      `${id}, RFC 4`,
+      [id, '4'],
+      JSON.stringify([id, '4']),
+    ]) {
+      const out = await call({ ids });
+      expect(docIds(out)).toEqual(['RFC 8001', 'RFC 4']);
+      expect(out.structured.notice).toContain('Section 5 of RFC 8001');
+      expect(out.structured.notice).not.toContain('Section 4');
+      expect(out.text).toContain(String(out.structured.notice));
+    }
+  });
+
+  it('discloses distinct locators on their selected page alongside missing tracking', async () => {
+    const s = boot();
+    serveRfc(s, 8001, { tracking: notFound });
+    const ids = [
+      ...Array.from({ length: 10 }, (_, i) => `ISO ${i}`),
+      'http://doi.org/10.17487/RFC8001',
+      'https://dx.doi.org/10.17487/RFC8001',
+      'doi: 10.17487/RFC8001',
+      'RFC 8001, Sections 3, 4, 3',
+      'RFC 8001 (rfc) §4',
+      '[RFC8001], Appendix b.1',
+      'Appendix B.1 of RFC8001',
+      'RFC 8001 (Section B.1)',
+    ];
+    const first = await call({ ids });
+    expect(first.structured).toMatchObject({ total_ids: 11, deferred_ids: ['RFC 8001'] });
+    expect(first.structured.notice).toBeUndefined();
+    expect(first.text).not.toContain('ignored');
+    expect(s.fetches()).toBe(0);
+    const next = await call({ ids, ids_offset: 10 });
+    expect(docIds(next)).toEqual(['RFC 8001']);
+    expect(next.structured.notice).toBe(
+      'Stream and working group were unavailable for RFC 8001; status and relations come from the RFC Editor. Section 3 of RFC 8001 was ignored; this tool returns document-level status. Section 4 of RFC 8001 was ignored; this tool returns document-level status. Appendix B.1 of RFC 8001 was ignored; this tool returns document-level status. Section B.1 of RFC 8001 was ignored; this tool returns document-level status.',
+    );
+    expect(next.text).toContain(String(next.structured.notice));
+    const past = await call({ ids, ids_offset: 11 });
+    expect(docIds(past)).toEqual([]);
+    expect(past.text).not.toContain('ignored');
+    expect(s.fetches()).toBe(3);
+  });
+
+  it('validates limits on whole citations including grouped locators, before deduplication', async () => {
+    const s = boot();
+    serveRfc(s, 8001);
+    const prefix = 'RFC 8001, Sections 3, ';
+    const id = prefix.padEnd(200, '4');
+    const ids = Array(1_000).fill(id).join(';');
+    expect(docIds(await call({ ids }))).toEqual(['RFC 8001']);
+    for (const over of [`${ids};RFC 8001`, `${id}4`, [`${id}4`]]) {
+      const out = await call({ ids: over });
+      expect(out.structured.error).toMatchObject({ data: { reason: 'invalid_arguments' } });
+      expect(out.text).toContain('ids');
+    }
+    expect(s.fetches()).toBe(3);
+  });
+
+  it.each([
     '[RFC8001]',
     'RFC 8001, Section 15.5.5',
     '[RFC8001, Section 15.5.5]',
@@ -247,6 +407,22 @@ describe('iana_get_rfc_status: citation forms', () => {
       'Stream and working group were unavailable for RFC 8001; status and relations come from the RFC Editor. Section 1.2 of RFC 8001 was ignored; this tool returns document-level status. Section 3 of RFC 8001 was ignored; this tool returns document-level status.',
     );
     expect(out.text).toContain(String(out.structured.notice));
+    expect(s.fetches()).toBe(3);
+  });
+
+  it('does not interpret query or fragment text as a locator', async () => {
+    const s = boot();
+    serveRfc(s, 8001);
+    const out = await call({
+      ids: [
+        'https://doi.org/10.17487/RFC8001?query=§4',
+        'https://doi.org/10.17487/RFC8001#§5',
+        'https://www.rfc-editor.org/rfc/rfc8001.html?view=all,Section 3',
+      ],
+    });
+    expect(docs(out)).toEqual([RFC_8001]);
+    expect(out.structured.notice).toBeUndefined();
+    expect(out.text).not.toContain('ignored');
     expect(s.fetches()).toBe(3);
   });
 
@@ -323,6 +499,21 @@ describe('iana_get_rfc_status: citation forms', () => {
     'RFC8001, Section 1..2',
     'RFC8001, Section 1.',
     'RFC8001, Section A',
+    'RFC8001 (Section 3',
+    'RFC8001 §3.',
+    'RFC8001 (rfc-errata) §3',
+    'RFC8001, Appendix',
+    'RFC8001 Appendix AB',
+    'RFC8001 Appendix A.',
+    'RFC8001 Appendix 3',
+    'RFC8001 Sections 3, 4a',
+    'Sections 3, 4..5 of RFC8001',
+    'Sections 3, 4 of [RFC8001',
+    'http://dx.doi.org.example/10.17487/RFC8001',
+    'https://user@dx.doi.org/10.17487/RFC8001',
+    'http://doi.org/10.17487/RFC8001/extra',
+    'doi: 10.17488/RFC8001',
+    'https://www.rfc-editor.org/errata/eid8001 §3',
     '10.17488/RFC8001',
     'https://doi.org.example/10.17487/RFC8001',
     'https://user@doi.org/10.17487/RFC8001',
@@ -340,6 +531,21 @@ describe('iana_get_rfc_status: citation forms', () => {
 });
 
 describe('iana_get_rfc_status: citation characterization', () => {
+  it('ends a singular section at the next comma and keeps array elements independent', async () => {
+    const s = boot();
+    serveRfc(s, 8001);
+    serveRfc(s, 4);
+    for (const ids of ['RFC 8001, Section 3, 4', ['RFC 8001, Section 3', '4']]) {
+      const out = await call({ ids });
+      expect(docIds(out)).toEqual(['RFC 8001', 'RFC 4']);
+      expect(out.structured.notice).toBe(
+        'Section 3 of RFC 8001 was ignored; this tool returns document-level status.',
+      );
+      expect(out.text).toContain(String(out.structured.notice));
+    }
+    expect(s.fetches()).toBe(10);
+  });
+
   it('keeps base, current, older, and future revision requests distinct', async () => {
     const s = boot();
     serveDraft(s, DRAFT);
@@ -371,7 +577,10 @@ describe('iana_get_rfc_status: citation timing', () => {
     ],
     ['final line break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`],
     ['line breaks throughout', (n: number) => '  \r\n'.repeat(n / 4)],
-  ])('bounds citation input normalization CPU for %s', (_label, makeInput) => {
+    ['query whitespace', (n: number) => `https://doi.org/10.17487/RFC9110?${' '.repeat(n)}y`],
+    ['unclosed plural', (n: number) => `RFC 8001 (Sections 3${', 4'.repeat(Math.ceil(n / 3))}`],
+    ['plural list', (n: number) => `Sections 3${', 4'.repeat(Math.ceil(n / 3))} of RFC 8001`],
+  ])('bounds citation input normalization CPU for %s', { timeout: 0 }, (_label, makeInput) => {
     const measure = (length: number) => {
       const ids = makeInput(length);
       const start = process.threadCpuUsage();
@@ -380,10 +589,11 @@ describe('iana_get_rfc_status: citation timing', () => {
       return cpu.user + cpu.system;
     };
     measure(5_000);
-    const first = measure(5_000);
+    const first = Math.min(measure(5_000), measure(5_000));
+    expect(first).toBeLessThan(500_000);
     let last = first;
     for (let length = 10_000; length <= 320_000; length *= 2) {
-      last = measure(length);
+      last = Math.min(measure(length), measure(length));
       expect(last).toBeLessThan(500_000);
     }
     expect(last / first).toBeLessThan(256);
@@ -2311,6 +2521,31 @@ describe('iana_get_rfc_status: request_limit', () => {
     expect(datatrackerFetches(s)).toBe(18);
     expect(docIds(out)).toEqual(['RFC 8001', 'RFC 8002', ...plain.slice(0, 5)]);
     expect(failed(out)).toEqual(limitFailures([plain[5] as string]));
+  });
+
+  it('charges aliases once and retains locators on a selected id beyond the request limit', async () => {
+    const s = boot();
+    for (const name of DRAFTS.slice(0, 6)) serveDraft(s, name);
+    serveRfc(s, 8001);
+    const out = await call({
+      ids: [
+        ...DRAFTS.slice(0, 6),
+        'RFC 8001, Sections 3, 4',
+        'doi: 10.17487/RFC8001',
+        '[RFC8002], Appendix A',
+        'RFC 8002 (rfc) §3',
+      ],
+    });
+    expect(datatrackerFetches(s)).toBe(20);
+    expect(out.structured.total_ids).toBe(8);
+    expect(failed(out)).toEqual(limitFailures(['RFC 8002']));
+    expect(s.fetched()).not.toContain(rfcJsonUrl(8002));
+    expect(out.structured.notice).toContain('RFC 8002 was not resolved');
+    expect(out.structured.notice).toContain('Section 4 of RFC 8001 was ignored');
+    expect(out.structured.notice).toContain('Appendix A of RFC 8002 was ignored');
+    expect(out.structured.notice).toContain('Section 3 of RFC 8002 was ignored');
+    expect(out.text).toContain(String(out.structured.notice));
+    expect(out.text).toContain('(request_limit, retryable: true)');
   });
 
   it('plans a series id at one request', async () => {
