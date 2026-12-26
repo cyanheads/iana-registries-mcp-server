@@ -5,6 +5,7 @@
 /framework-skills/
 /logs/
 /.cache/
+/.tsbuildinfo*
 /coverage/
 /.vitest/
 /node_modules/.vitest-cache/
