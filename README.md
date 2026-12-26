@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/iana-registries-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/iana-registries-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/iana-registries-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/iana-registries-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/iana-registries-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/iana-registries-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -88,7 +88,7 @@ Official IANA protocol registries plus RFC and Internet-Draft status. Look up po
 
 ### `iana_lookup_pen` <sub>tool</sub>
 
-- One of `pen` (a decimal number from 0 through 4294967295, or an OID under `1.3.6.1.4.1`) or `organization` words; OIDs accept a leading dot and case-insensitive `iso.3.6.1.4.1`, `iso.org.dod.internet.private.enterprise(s)`, `SNMPv2-SMI::enterprises`, or `enterprises` prefixes
+- One of `pen` (an integer or decimal string from 0 through 4294967295, or an OID under `1.3.6.1.4.1`) or `organization` words; OIDs accept a leading dot and case-insensitive `iso.3.6.1.4.1`, `iso.org.dod.internet.private.enterprise(s)`, `SNMPv2-SMI::enterprises`, or `enterprises` prefixes
 - The endpoints 0 and 4294967295 return a reserved entry. An unassigned number within the range returns a miss.
 - Each entry carries its `oid` prefix and `state` (`assigned`, `reserved`, `unassigned`); whole `Reserved`, `Unassigned`, and `---none---` markers are case-insensitive. `organization_withheld: true` marks an organization line held back because it mixes in contact details
 - An OID with arcs below the enterprise number echoes `requested_oid` and `sub_arcs`; those arcs are assigned by the enterprise, not IANA
@@ -109,7 +109,8 @@ Official IANA protocol registries plus RFC and Internet-Draft status. Look up po
 ### `iana_get_rfc_status` <sub>tool</sub>
 
 - Up to 1,000 normalized nonblank `ids`, canonically deduplicated before selecting ten per call: RFC numbers in any common form; BCP, STD, and FYI numbers (`BCP 14`); draft names with or without a revision suffix; RFC and draft file names (`rfc2616.txt`, `draft-ietf-httpbis-semantics-19.txt`); the URL of an RFC or draft on datatracker.ietf.org, tools.ietf.org, or ietf.org, or of an RFC on rfc-editor.org (`https://tools.ietf.org/html/rfc7231`); and a series URL at rfc-editor.org/info/ or datatracker.ietf.org/doc/ (`https://datatracker.ietf.org/doc/bcp14/`). A URL's query and fragment are dropped
-- Citation forms include `[RFC9110]`, `[I-D.ietf-tls-esni]`, `RFC 9110, Section 15.5.5`, RFC DOIs (`10.17487/RFC9110`, `doi:…`, or `https://doi.org/…`), and RFC Editor `/errata/rfcN` URLs. Sections are ignored with a notice: the result describes the document, never section or errata contents
+- Pass citations such as `[RFC9110]`, `[I-D.ietf-tls-esni]`, `RFC 9110 §15.5.5`, `Section 5.5 of RFC 9111`, `RFC 4452 (Section 3)` or `RFC 9110, Appendix A`. The result gives document status and names the sections and appendices it ignored. In a comma-separated list, `RFC 9110, Sections 3, 4` cites one document. Write `RFC 4` explicitly to start another document after a list of sections.
+- RFC DOIs work as bare identifiers (`10.17487/RFC9110`), with a `doi:` prefix, or as HTTP or HTTPS links on `doi.org` and `dx.doi.org`. RFC Editor `/errata/rfcN` links resolve to the RFC's status. The tool does not read errata contents.
 - `total_ids` counts distinct full requests after syntactic aliases merge; unsuffixed and revision-qualified drafts remain distinct, even when the requested revision is current. `deferred_ids` previews the next ten, while `deferred_count` counts the whole remainder. Resubmit the same original `ids` with `next_ids_offset` as `ids_offset` to continue; at/past-end offsets return an empty page without upstream requests
 - `documents[]` gives RFCs their current and as-published status, stream, group, obsoletes and updates relations, the series they belong to (`is_also`), and errata page; gives drafts their state, IESG state, replacements, and `became_rfc`; and gives a series its member RFCs (`kind: "series"`). An unknown id is `found: false` with `guidance`, and a draft revision past the latest stays found with `guidance` naming the latest
 - An id whose lookup fails lands in `failed[]` while the rest still answer, with its `reason` and, when the failure states it, `retryable` (`false` when calling again fails the same way); the call fails only when every id failed. A call starts at most 20 Datatracker requests (an RFC or a series takes 1, plus 1 per call for the RFCs' series; a draft 3, or 4 with a revision suffix); ids past that come back in `failed[]` with reason `request_limit`, to resubmit
@@ -134,7 +135,8 @@ Official IANA protocol registries plus RFC and Internet-Draft status. Look up po
 - A single alias in a repeated XML element matches its row. Footnoted keys match with or without the trailing note marker. If `value` misses, the notice can name a matching column or suggest a `contains` search and give the number of rows per column. Nested RFC citations carry their section numbers in the field where IANA cites them. Exact field searches also accept the original bare citation.
 - Pages whole records by `cursor` / `next_cursor` (pages after the first carry `offset`) within the effective `limit` (at most 1,400, default 25); field text and metadata lists are returned whole, preserving paragraph boundaries and artwork spacing
 - A registry with several sub-registries and none chosen returns `subregistries[]` instead of records; a table that nests tables lists them in `subregistries[]` on its first page, and a sub-registry read carries the registry's own notes and footnotes in `registry_notes[]`
-- Empty pointer tables name the registries referenced by their notes and the tools that read them. Registration templates appear as links in each record’s `references`, alongside its original `fields.file` path.
+- Empty pointer tables name the registries referenced by their notes and the tools that read them.
+- Record `references` include citations nested in fields, with distinct sections kept separately. For example, `2001:2::/48` links to both RFC 5180 and its erratum 1752. Registration templates appear as links alongside the original `fields.file` path.
 - Failures carry `unknown_registry`, `unknown_subregistry`, `unknown_field`, `non_xml_registry`, `invalid_cursor`, or `cursor_mismatch`
 
 ## Features
@@ -197,7 +199,7 @@ Set these variables before starting the server.
 | Variable | Description | Default |
 |:---|:---|:---|
 | `IANA_CLAMP_LIMITS` | Serve up to the tool’s row cap when a request exceeds it. Set `false` to advertise and enforce the cap during input validation. | `true` |
-| `IANA_WIDEN_INPUT_SCHEMAS` | Advertise accepted spellings such as `en_US`, `Retry-After:`, digit strings, and delimited RFC lists. Set `false` for clients that require the earlier normalized schema shapes. | `true` |
+| `IANA_WIDEN_INPUT_SCHEMAS` | Advertise accepted spellings such as `en_US`, `Retry-After:`, digit strings, integer PENs, padded registry inputs, blank optional registry filters, and delimited RFC lists. Set `false` for clients that require the earlier normalized schema shapes. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_HTTP_HOST` | HTTP server host. | `127.0.0.1` |
