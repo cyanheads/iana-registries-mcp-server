@@ -1,6 +1,6 @@
 /**
  * @fileoverview In-memory parsed cache over the IANA files: generic XML
- * registries, the PEN list, both language registries, and the protocol
+ * registries, the root zone, the PEN list, both language registries, and the protocol
  * index. Each source loads on first use, stays fresh for 24 h, then revalidates
  * with `If-Modified-Since` (304 re-stamps it). A failed refresh starts a 2-minute
  * hold during which the source is not re-fetched; callers get a copy up to 7 days
@@ -28,6 +28,7 @@ import { parseLanguageExtensions } from './language-extensions-parser.js';
 import { parseLanguageRegistry } from './language-registry-parser.js';
 import { parsePen } from './pen-parser.js';
 import { indexFloorError, parseProtocolIndex } from './protocol-index-parser.js';
+import { parseRootZone } from './root-zone.js';
 import type {
   LanguageExtensionsRegistry,
   LanguageRegistry,
@@ -57,6 +58,7 @@ export const LANGUAGE_EXTENSIONS_URL = `${IANA}/assignments/language-tag-extensi
 /** Optional extension allocation work never occupies a caller or pacing slot beyond this bound. */
 export const EXTENSIONS_DEADLINE_MS = 3_000;
 export const PROTOCOL_INDEX_URL = `${IANA}/protocols`;
+const ROOT_ZONE_URL = 'https://data.iana.org/TLD/v1/tlds.json';
 
 /** `https://www.iana.org/assignments/<id>/<id>.xml`, the id path-encoded. */
 export function registryXmlUrl(id: string): string {
@@ -202,6 +204,13 @@ export class RegistryStore implements Disposable {
   readonly #language: Slot<LanguageRegistry>;
   readonly #extensions: Slot<LanguageExtensionsRegistry>;
   readonly #index: Slot<ProtocolIndex>;
+  readonly #rootZone = slot('root-zone', ROOT_ZONE_URL, {
+    accept: [200, 304],
+    expect: 'json',
+    maxBytes: 8 * MiB,
+    parse: parseRootZone,
+    registryUpdated: () => undefined,
+  });
 
   constructor(options: RegistryStoreOptions) {
     this.#client = options.client;
@@ -343,6 +352,11 @@ export class RegistryStore implements Disposable {
    */
   async getIndex(budget: CallBudget): Promise<Loaded<ProtocolIndex>> {
     return required(await this.#read(this.#index, budget), this.#index.key);
+  }
+
+  /** The export generation time is distinct from a registry modification date. */
+  async getRootZone(budget: CallBudget) {
+    return required(await this.#read(this.#rootZone, budget), this.#rootZone.key);
   }
 
   /** The index if a copy up to 7 days old is held, without loading anything. */

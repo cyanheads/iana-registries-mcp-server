@@ -8,9 +8,10 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { searchIndex } from '@/services/registry/index-search.js';
+import { searchAlternatives, searchIndex } from '@/services/registry/index-search.js';
 import { getRegistryStore } from '@/services/registry/registry-store.js';
-import type { IndexEntry } from '@/services/registry/types.js';
+import { normalizeForSearch } from '@/services/registry/search-text.js';
+import type { IndexEntry, ProtocolIndex } from '@/services/registry/types.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import {
   echo,
@@ -43,11 +44,23 @@ function toRegistry(entry: IndexEntry) {
 /** Maximum rows in one result page. */
 const MAX_RESULTS = 1_500;
 
+function missNotice(index: ProtocolIndex, query: string): string {
+  const alternatives = searchAlternatives(index, query);
+  const display = inline(echo(query));
+  const notice = alternatives.length
+    ? `No registry matched all of "${display}". ${alternatives.map(({ text, count }) => `"${text}" matches ${count}`).join(', ')}.`
+    : `No registry title matched "${display}". Use the protocol's name or acronym (e.g. "DHCP options"); the curated tools cover ports, media types, HTTP status codes and fields, URI schemes, enterprise numbers, and language tags.`;
+  return /\b(?:[cg]?tlds?|top level domains?|root zone)\b/.test(normalizeForSearch(query))
+    ? `${notice} Use iana_lookup_tld for the root zone, for example with domain ".io".`
+    : notice;
+}
+
 export const searchRegistries = tool('iana_search_registries', {
   title: 'Search IANA registries',
   description:
     'Find IANA protocol registries and sub-registries by keyword over their titles and protocol categories, e.g. "tls cipher", "dns resource record", "protocol numbers". Returns the registry and sub-registry ids that iana_get_registry_records reads, with registration procedure and defining documents. Covers every registry linked from the IANA protocol registries index.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { keyword: 'query', next_offset: 'offset' },
   input: z.object({
     query: trimmedStringInput(searchWords(), /^\s*\S[\s\S]{0,98}\S\s*$/).describe(
       'Words matched as whole tokens, singular or plural, against registry titles, categories, and ids, e.g. "tls cipher". An exact registry or sub-registry id ranks first, then the closest titles.',
@@ -137,11 +150,7 @@ export const searchRegistries = tool('iana_search_registries', {
       cap: input.limit,
       more: page.nextOffset !== undefined,
       nextOffset: page.nextOffset,
-      fragments: [
-        matches.length === 0 &&
-          `No registry title matched "${echo(input.query)}". Use the protocol's name or acronym (e.g. "DHCP options"); the curated tools cover ports, media types, HTTP status codes and fields, URI schemes, enterprise numbers, and language tags.`,
-        page.notice,
-      ],
+      fragments: [matches.length === 0 && missNotice(model, input.query), page.notice],
     });
     return { registries, source };
   },

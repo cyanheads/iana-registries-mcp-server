@@ -13,6 +13,7 @@ import { lookupLanguageTag } from './lookup-language-tag.tool.js';
 import { lookupMediaType } from './lookup-media-type.tool.js';
 import { lookupPen } from './lookup-pen.tool.js';
 import { lookupPort } from './lookup-port.tool.js';
+import { lookupTld } from './lookup-tld.tool.js';
 import { lookupUriScheme } from './lookup-uri-scheme.tool.js';
 import { searchRegistries } from './search-registries.tool.js';
 
@@ -25,6 +26,7 @@ export const allToolDefinitions: AnyToolDefinition[] = [
   lookupUriScheme,
   lookupPen,
   lookupLanguageTag,
+  lookupTld,
   getRfcStatus,
   searchRegistries,
   getRegistryRecords,

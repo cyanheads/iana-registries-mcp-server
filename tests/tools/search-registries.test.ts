@@ -183,6 +183,62 @@ describe('iana_search_registries: matching', () => {
   });
 });
 
+describe('iana_search_registries: alternatives on an empty search', () => {
+  it('reports counts for shorter queries in input order without changing the result', async () => {
+    const s = boot();
+    const miss = await call({ query: 'cipher suites extensions' });
+    expect(miss.structured).toMatchObject({
+      registries: [],
+      totalCount: 0,
+      shown: 0,
+      truncated: false,
+    });
+    expect(miss.structured.notice).toContain(
+      '"cipher extensions" matches 1, "cipher suites" matches 1',
+    );
+    expect(miss.text).toContain(String(miss.structured.notice));
+    expect(ids(await call({ query: 'cipher extensions' }))).toEqual(['example-tls#example-tls-5']);
+    expect(ids(await call({ query: 'cipher suites' }))).toEqual(['example-tls#example-tls-4']);
+    expect(s.fetches()).toBe(1);
+  });
+
+  it('removes a version as a unit and offers each shortened query once', async () => {
+    boot();
+    const miss = await call({ query: 'TLS 1.3 cipher cipher suites' });
+    expect(miss.structured.notice).toContain('"TLS cipher suites" matches 1');
+    expect(miss.text.match(/matches 1/g)).toHaveLength(1);
+  });
+
+  it('gives single-term counts when no pair matches and excludes stopwords and unusable queries', async () => {
+    boot();
+    const miss = await call({ query: 'cipher alpha record' });
+    expect(miss.structured.notice).toContain(
+      '"cipher" matches 2, "alpha" matches 2, "record" matches 1',
+    );
+    expect(miss.text).toContain(String(miss.structured.notice));
+    const stopped = await call({ query: 'cipher and suites' });
+    expect(stopped.structured.notice).not.toContain('"cipher suites" matches');
+    expect(stopped.structured.notice).not.toContain('"and" matches');
+    const short = await call({ query: 'a zzzqq 1' });
+    expect(short.structured.notice).not.toContain('"1" matches');
+    expect(short.text).toContain('name or acronym');
+    const past = await call({ query: 'cipher suites', offset: 3 });
+    expect(past.text).toContain('Offset 3 is past');
+    expect(past.text).not.toContain('No registry');
+  });
+
+  it.each(['tld', 'TLDs', 'top-level domain', 'Top Level Domains', 'root zone'])(
+    'suggests the root-zone lookup for %s',
+    async (query) => {
+      boot();
+      const out = await call({ query });
+      expect(out.structured.notice).toContain('iana_lookup_tld');
+      expect(out.text).toContain('iana_lookup_tld');
+      expect((await call({ query: 'field' })).text).not.toContain('iana_lookup_tld');
+    },
+  );
+});
+
 describe('iana_search_registries: limit and miss', () => {
   it('cuts at limit, discloses it, counts the full match set, and names the next offset', async () => {
     boot();

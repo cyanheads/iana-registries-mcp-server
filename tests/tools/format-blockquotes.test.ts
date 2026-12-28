@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { allToolDefinitions } from '@/mcp-server/tools/definitions/index.js';
+import { rootZone } from '../fixtures/root-zone.js';
 
 /** Upstream free text spanning two lines, so a quote of it is a two-line block. */
 const TEXT = 'First upstream line\nsecond upstream line';
@@ -164,6 +165,18 @@ const OUTPUTS: Record<string, unknown> = {
     ],
     source: SOURCE,
   },
+  iana_lookup_tld: {
+    mode: 'domain',
+    found: true,
+    tlds: [{ ...rootZone.domains[1], purpose: TEXT, remarks: TEXT }],
+    source: {
+      registry_id: 'root-zone',
+      url: 'https://data.iana.org/TLD/v1/tlds.json',
+      generated: rootZone.meta.generated,
+      fetched_at: SOURCE.fetched_at,
+      stale: false,
+    },
+  },
   iana_get_rfc_status: {
     total_ids: 3,
     deferred_ids: [],
@@ -290,6 +303,12 @@ describe('format(): blockquotes end before the next server line', () => {
       expect(lazyContinuations(render(name))).toEqual([]);
     },
   );
+
+  it('closes a quoted TLD purpose before the manager', () => {
+    expect(render('iana_lookup_tld')).toContain(
+      '**Purpose:**\n> First upstream line\n> second upstream line\n\n**Manager:** not recorded',
+    );
+  });
 
   it('separates a quoted URI scheme description from the field after it', () => {
     expect(render('iana_lookup_uri_scheme')).toContain(

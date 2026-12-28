@@ -1,5 +1,5 @@
 /**
- * @fileoverview Clamped limit disclosure, caps and pagination across the nine limit-bearing tools.
+ * @fileoverview Clamped limit disclosure, caps and pagination across the limit-bearing tools.
  * @module tests/tools/limit-clamping
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,9 +24,15 @@ import { MEDIA_XML } from '../fixtures/media-registry.js';
 import { PEN_TEXT } from '../fixtures/pen.js';
 import { recordXml, registryXml } from '../fixtures/records-xml.js';
 import { PORTS_XML } from '../fixtures/registry-xml.js';
+import { rootZone } from '../fixtures/root-zone.js';
 import { searchIndexHtml } from '../fixtures/search-index.js';
 import { callTool, setupTools } from '../shared/tool-harness.js';
-import { htmlResponse, textResponse, xmlResponse } from '../shared/upstream-harness.js';
+import {
+  htmlResponse,
+  jsonResponse,
+  textResponse,
+  xmlResponse,
+} from '../shared/upstream-harness.js';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -57,6 +63,7 @@ describe('clamped limit disclosure on every tool', () => {
     ['iana_lookup_uri_scheme', { scheme: 'https' }, 500],
     ['iana_lookup_pen', { pen: '32473' }, 8_000],
     ['iana_lookup_language_tag', { tag: 'en-u-ca-gregory' }, 4_000],
+    ['iana_lookup_tld', { status: 'active' }, 500],
     ['iana_search_registries', { query: 'cipher' }, 1_500],
     ['iana_get_registry_records', { registry: 'decimal' }, 1_400],
   ];
@@ -72,6 +79,7 @@ describe('clamped limit disclosure on every tool', () => {
       [LANGUAGE_REGISTRY_URL]: () => textResponse(withLanguageRegistryRecords(LANGUAGE_TAGS_TEXT)),
       [LANGUAGE_EXTENSIONS_URL]: () => textResponse(LANGUAGE_EXTENSIONS_TEXT),
       [PROTOCOL_INDEX_URL]: () => htmlResponse(searchIndexHtml()),
+      'https://data.iana.org/TLD/v1/tlds.json': () => jsonResponse(rootZone),
     });
     const definition = allToolDefinitions.find((tool) => tool.name === name);
     if (!definition) throw new Error(`Missing definition ${name}`);

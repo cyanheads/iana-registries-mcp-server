@@ -139,3 +139,35 @@ export function searchIndex(index: ProtocolIndex, query: string): IndexEntry[] {
   );
   return ranked.map(({ entry }) => entry);
 }
+
+/**
+ * Shorter, runnable queries for a miss. A version like 1.3 drops as a unit.
+ * Preserve the caller's spelling so a suggested query uses the same fold on replay.
+ */
+export function searchAlternatives(index: ProtocolIndex, query: string) {
+  const terms = new Map<string, string>();
+  for (const term of query.match(/[\p{L}\p{M}\p{N}]+(?:\.[\p{L}\p{M}\p{N}]+)*/gu) ?? []) {
+    const key = foldedTokens(normalizeForSearch(term)).join(' ');
+    if (key && !terms.has(key)) terms.set(key, term);
+  }
+  if (terms.size < 2) return [];
+  const count = (text: string) => ({ text, count: searchIndex(index, text).length });
+  const words = [...terms.values()];
+  const shorter = [];
+  const singles = [];
+  for (const [key, term] of terms) {
+    if (STOPWORDS.has(key)) continue;
+    const rest = words.filter((word) => word !== term).join(' ');
+    if (
+      rest.length >= 2 &&
+      words.some((word) => word !== term && !STOPWORDS.has(normalizeForSearch(word)))
+    ) {
+      const variant = count(rest);
+      if (variant.count) shorter.push(variant);
+    }
+    if (term.length >= 2) singles.push(term);
+  }
+  if (shorter.length) return shorter;
+  const individual = singles.map(count);
+  return individual.some((item) => item.count) ? individual : [];
+}

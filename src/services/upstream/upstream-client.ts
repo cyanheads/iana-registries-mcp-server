@@ -25,7 +25,7 @@ import {
 } from '@cyanheads/mcp-ts-core/utils';
 import { budgetExceeded, type CallBudget } from './call-budget.js';
 
-/** The upstream hosts this server talks to; each gets its own pacer. */
+/** Pacing groups. Both IANA origins share the same allowance. */
 export type UpstreamHost = 'iana' | 'rfc-editor' | 'datatracker';
 
 /** The content family a 200 must carry. */
@@ -97,6 +97,7 @@ export interface UpstreamClientOptions {
 /** Hostname → pacer. A `Map`, so a redirect's hostname never reaches an object prototype. */
 const HOSTS: ReadonlyMap<string, UpstreamHost> = new Map([
   ['www.iana.org', 'iana'],
+  ['data.iana.org', 'iana'],
   ['www.rfc-editor.org', 'rfc-editor'],
   ['datatracker.ietf.org', 'datatracker'],
 ]);
