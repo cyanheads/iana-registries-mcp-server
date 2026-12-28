@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "iana-registries-mcp-server",
   "version": "0.3.3",
-  "description": "Look up IANA ports, media types, HTTP status codes and fields, URI schemes, enterprise numbers, and BCP 47 language tags; check RFC status; search and read any IANA registry.",
+  "description": "Look up IANA ports, media types, HTTP status codes and fields, URI schemes, enterprise numbers, BCP 47 tags, and top-level domains. Search protocol registries and check RFC status via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -15,6 +15,10 @@
     "mcp",
     "mcp-server",
     "model-context-protocol",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
     "iana",
     "ietf",
     "rfc",
@@ -30,7 +34,10 @@
     "private-enterprise-numbers",
     "oid",
     "bcp47",
-    "language-tags"
+    "language-tags",
+    "tld",
+    "root-zone",
+    "rdap"
   ],
   "userConfig": {
     "IANA_CLAMP_LIMITS": {

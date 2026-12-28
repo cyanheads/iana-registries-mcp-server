@@ -1,6 +1,6 @@
 # iana-registries-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 12:09:45
+Generated on: 2026-12-28 13:52:59
 
 ```text
 iana-registries-mcp-server/
@@ -134,7 +134,6 @@ iana-registries-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -155,6 +154,7 @@ iana-registries-mcp-server/
 │   │       │   ├── lookup-media-type.tool.ts
 │   │       │   ├── lookup-pen.tool.ts
 │   │       │   ├── lookup-port.tool.ts
+│   │       │   ├── lookup-tld.tool.ts
 │   │       │   ├── lookup-uri-scheme.tool.ts
 │   │       │   └── search-registries.tool.ts
 │   │       └── shared/
@@ -162,10 +162,12 @@ iana-registries-mcp-server/
 │   │           ├── list-enrichment.ts
 │   │           ├── markdown.ts
 │   │           ├── registry-record-match.ts
+│   │           ├── registry-table-selection.ts
 │   │           └── schemas.ts
 │   ├── services/
 │   │   ├── ietf/
 │   │   │   ├── ietf-doc-service.ts
+│   │   │   ├── rfc-successors.ts
 │   │   │   └── types.ts
 │   │   ├── media-template/
 │   │   │   ├── media-template-reader.ts
@@ -181,6 +183,7 @@ iana-registries-mcp-server/
 │   │   │   ├── protocol-index-parser.ts
 │   │   │   ├── registry-store.ts
 │   │   │   ├── registry-tables.ts
+│   │   │   ├── root-zone.ts
 │   │   │   ├── search-text.ts
 │   │   │   ├── types.ts
 │   │   │   ├── value-matcher.ts
@@ -203,6 +206,7 @@ iana-registries-mcp-server/
 │   │   ├── protocol-index.ts
 │   │   ├── records-xml.ts
 │   │   ├── registry-xml.ts
+│   │   ├── root-zone.ts
 │   │   └── search-index.ts
 │   ├── scripts/
 │   │   └── bundle-selectors.test.ts
@@ -238,6 +242,7 @@ iana-registries-mcp-server/
 │       ├── format-blockquotes.test.ts
 │       ├── get-registry-records.test.ts
 │       ├── get-rfc-status.test.ts
+│       ├── input-recovery.test.ts
 │       ├── keyword-fold-isolation.test.ts
 │       ├── limit-clamping.test.ts
 │       ├── list-enrichment.test.ts
@@ -247,8 +252,12 @@ iana-registries-mcp-server/
 │       ├── lookup-media-type.test.ts
 │       ├── lookup-pen.test.ts
 │       ├── lookup-port.test.ts
+│       ├── lookup-tld.test.ts
 │       ├── lookup-uri-scheme.test.ts
 │       ├── markdown.test.ts
+│       ├── registry-discovery.test.ts
+│       ├── registry-hex.test.ts
+│       ├── registry-locators.test.ts
 │       ├── registry-record-recovery.test.ts
 │       ├── schemas.test.ts
 │       └── search-registries.test.ts

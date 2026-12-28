@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/iana-registries-mcp-server</h1>
-  <p><b>Look up IANA ports, media types, HTTP status codes and fields, URI schemes, enterprise numbers, and BCP 47 language tags; check RFC status; search and read any IANA registry via MCP. STDIO or Streamable HTTP.</b>
-  <div>10 Tools • 1 Skill</div>
+  <p><b>Look up IANA ports, media types, HTTP status codes and fields, URI schemes, enterprise numbers, BCP 47 tags, and top-level domains. Search protocol registries and check RFC status via MCP. STDIO or Streamable HTTP.</b>
+  <div>11 Tools • 1 Skill</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/iana-registries-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/iana-registries-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/iana-registries-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/iana-registries-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/iana-registries-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/iana-registries-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ## Overview
 
-Official IANA protocol registries plus RFC and Internet-Draft status. Look up ports, media types, HTTP status codes and headers, URI schemes, enterprise numbers, and language tags; search any other registry; and check whether an RFC is current, obsoleted, or updated. No API key required.
+Check a protocol assignment against IANA, look up a top-level domain in the Root Zone Database, or trace a specification through the RFC Editor and IETF Datatracker. No API key required.
 
 ### Tools
 
@@ -42,9 +42,10 @@ Official IANA protocol registries plus RFC and Internet-Draft status. Look up po
 | `iana_lookup_uri_scheme` | Registered URI schemes with status, description, and well-known URI support |
 | `iana_lookup_pen` | Private Enterprise Numbers by number or OID under `1.3.6.1.4.1`, or by organization name |
 | `iana_lookup_language_tag` | Validate and canonicalize a BCP 47 language tag subtag by subtag, or search subtags by description |
+| `iana_lookup_tld` | Top-level domains by name, manager, type or status, with delegation details and recorded WHOIS and RDAP endpoints |
 | `iana_get_rfc_status` | Current status and relations of up to 10 RFCs, Internet-Drafts, or BCP/STD/FYI series per call |
 | `iana_search_registries` | Find any registry or sub-registry in the IANA protocol index by keyword |
-| `iana_get_registry_records` | Read and filter the records of any IANA XML registry by id |
+| `iana_get_registry_records` | Read and filter the records of any IANA XML registry by id, value, text or date |
 
 ## Capability reference
 
@@ -106,38 +107,47 @@ Official IANA protocol registries plus RFC and Internet-Draft status. Look up po
 
 ---
 
+### `iana_lookup_tld` <sub>tool</sub>
+
+- Pass `domain` alone for a TLD or full domain name in Unicode or ASCII. Only the last label matters, so `пример.рф.` and `.xn--p1ai` select the same entry. URLs and IP addresses are invalid.
+- To list up to 500 entries per page in file order, combine one or more of `keyword` (manager organization), `type` (`country-code`, `generic`, `special-use`, `test`) and `status` (`active`, `retired`, `reserved`, `eligible`).
+- `found` means the export lists the label. Only `active` indicates delegation, and the lookup says nothing about registration of a full domain. Check `tlds[]` for the manager, name servers, DS records, registration URL, WHOIS server, RDAP URLs, remarks and event dates where recorded.
+
+---
+
 ### `iana_get_rfc_status` <sub>tool</sub>
 
-- Up to 1,000 normalized nonblank `ids`, canonically deduplicated before selecting ten per call: RFC numbers in any common form; BCP, STD, and FYI numbers (`BCP 14`); draft names with or without a revision suffix; RFC and draft file names (`rfc2616.txt`, `draft-ietf-httpbis-semantics-19.txt`); the URL of an RFC or draft on datatracker.ietf.org, tools.ietf.org, or ietf.org, or of an RFC on rfc-editor.org (`https://tools.ietf.org/html/rfc7231`); and a series URL at rfc-editor.org/info/ or datatracker.ietf.org/doc/ (`https://datatracker.ietf.org/doc/bcp14/`). A URL's query and fragment are dropped
-- Pass citations such as `[RFC9110]`, `[I-D.ietf-tls-esni]`, `RFC 9110 §15.5.5`, `Section 5.5 of RFC 9111`, `RFC 4452 (Section 3)` or `RFC 9110, Appendix A`. The result gives document status and names the sections and appendices it ignored. In a comma-separated list, `RFC 9110, Sections 3, 4` cites one document. Write `RFC 4` explicitly to start another document after a list of sections.
+- Supply up to 1,000 nonblank `ids` as a list or delimited string. Use RFC numbers, draft names with optional revisions, BCP/STD/FYI numbers, RFC and draft filenames, or document URLs on datatracker.ietf.org, tools.ietf.org, ietf.org and rfc-editor.org. Series URLs work under rfc-editor.org/info/ and datatracker.ietf.org/doc/. URL queries and fragments are ignored.
+- Citations can include brackets, sections and appendices (`[RFC9110]`, `[I-D.ietf-tls-esni]`, `RFC 8446, Sections 4.2 and 4.3`, `Sections 3–5 of RFC 9110`, `RFC 9110, Appendix A and B`). The notice names ignored locators. In a comma-separated list, `Sections 3, 4` keeps both numbers together, while `Section 3, 4` starts another document at RFC 4.
 - RFC DOIs work as bare identifiers (`10.17487/RFC9110`), with a `doi:` prefix, or as HTTP or HTTPS links on `doi.org` and `dx.doi.org`. RFC Editor `/errata/rfcN` links resolve to the RFC's status. The tool does not read errata contents.
-- `total_ids` counts distinct full requests after syntactic aliases merge; unsuffixed and revision-qualified drafts remain distinct, even when the requested revision is current. `deferred_ids` previews the next ten, while `deferred_count` counts the whole remainder. Resubmit the same original `ids` with `next_ids_offset` as `ids_offset` to continue; at/past-end offsets return an empty page without upstream requests
-- `documents[]` gives RFCs their current and as-published status, stream, group, obsoletes and updates relations, the series they belong to (`is_also`), and errata page; gives drafts their state, IESG state, replacements, and `became_rfc`; and gives a series its member RFCs (`kind: "series"`). An unknown id is `found: false` with `guidance`, and a draft revision past the latest stays found with `guidance` naming the latest
-- An id whose lookup fails lands in `failed[]` while the rest still answer, with its `reason` and, when the failure states it, `retryable` (`false` when calling again fails the same way); the call fails only when every id failed. A call starts at most 20 Datatracker requests (an RFC or a series takes 1, plus 1 per call for the RFCs' series; a draft 3, or 4 with a revision suffix); ids past that come back in `failed[]` with reason `request_limit`, to resubmit
+- `total_ids` counts distinct requests after equivalent spellings merge. Revision-qualified drafts remain distinct from unsuffixed drafts. Each page checks up to ten ids. `deferred_ids` previews the next ten and `deferred_count` counts the remainder. Repeat the same `ids` with `next_ids_offset` as `ids_offset`. Past-end offsets return an empty page without a fetch.
+- `documents[]` includes current and as-published RFC status, stream, group, updates, series (`is_also`) and errata links. Drafts report state, IESG state, replacements and `became_rfc`. Series list member RFCs. Check `guidance` for unknown ids (`found: false`) and revisions past the latest (`found: true`).
+- For an obsolete RFC, `obsoleted_by` lists immediate replacements and `current_successors` follows each branch to its end. A replacement can cover only part of the original. The server caches the complete replacement graph for 24 hours and names affected RFCs in a notice if it cannot supply the field.
+- Retry `failed[]` ids separately according to `reason` and `retryable`. The whole call fails only if every id fails. The 20-request Datatracker budget covers retries, one request per RFC or series, one shared series check for RFCs, and three per draft (four with a revision suffix). Ids that do not fit get `request_limit`. Replacement chains use the remaining budget.
 
 ---
 
 ### `iana_search_registries` <sub>tool</sub>
 
 - `query` words matched against registry titles, categories, and ids, singular and plural alike (`ethertype` finds "Ethertypes"); every word must match, `for` and `the` included; the default page has 15 entries, with a cap of 1,500 and continuation by `offset`
-- A registry or sub-registry id given exactly ranks first, as does a registry id given as words (`protocol numbers` → `protocol-numbers`); the closest titles follow
-- A registry listed under several protocol categories comes back once, its categories joined with `; `
-- Each entry carries the `registry_id` and `subregistry_id` that `iana_get_registry_records` reads, plus registration procedure, defining documents, and page and XML URLs
+- Exact ids and registry ids given as words (`protocol numbers` → `protocol-numbers`) rank first, then the closest titles. Each distinct `registry_id` and `subregistry_id` pair appears once with its categories, registration procedure, defining documents, and page and XML URLs.
+- A multiword miss can suggest shorter queries with match counts. Those suggestions leave `registries` empty. For top-level domains, use `iana_lookup_tld` directly.
 
 ---
 
 ### `iana_get_registry_records` <sub>tool</sub>
 
-- A `registry` id or `iana.org/assignments` URL, optional `subregistry`, and filters `value` (exact match on the key column, or on the column `field` names) and `contains` (words in any field, records with an equal field first)
-- `value` supports exact integers, inclusive signed decimal ranges (`a-b`, `a to b`), and strict `less than` / `greater than` bounds without precision loss. A single `0x` token also compares with decimal cells and established bare-hex columns (EtherType `type_hex`, PPP protocol `value`); bare decimal input never gains hexadecimal meaning
+- Pass a `registry` id or `iana.org/assignments` URL and optionally a `subregistry`. Combine `value` (key column or the column named by `field`), `contains` (words in fields and reference ids) and `changed_since`.
+- With several populated tables and none selected, filters return records for a single unambiguous table. Otherwise choose from `subregistries[]`. A filtered listing shows direct `match_count` beside unfiltered `record_count`. Zero direct matches means another column holds the value. If nothing matches, the full listing returns.
+- `changed_since` includes the given day (`YYYY-MM-DD`), using the first valid stamp in `updated`, `registered`, `fields.date`, `fields.registration_date` order. Month-only stamps count from day one. The notice counts excluded undated rows. Stamps can miss changes and removed records are absent.
+- `value` supports exact integers, inclusive signed decimal ranges (`a-b`, `a to b`), and strict `less than` / `greater than` bounds without precision loss. A single `0x` token also compares with decimal cells and established bare-hex columns (EtherType `type_hex`, PPP protocol `value`). IDNA and PRECIS `codepoint` columns also accept 4–6 bare hex digits (`00B7`, `U+00B7` and `0x00B7` all select MIDDLE DOT). Elsewhere bare digits stay decimal.
 - Hex byte sequences preserve width across compact, comma, space, and brace forms, including TLS byte ranges and wildcards: `0x0013` matches `0x00,0x13`, while `0x13` does not. An implicit key's range-only match yields to an exact alternate-column hit by returning a miss with a `field` hint; explicit `field` selection stays authoritative
 - In IANA address tables, `value` can be an IPv4 or IPv6 address or prefix. Covering blocks appear most specific first, including across pages. For example, `192.0.0.1` in `iana-ipv4-special-registry` returns both the `/29` and the enclosing `/24`. In the IPv6 multicast `variable` table, `ff02::101` and `ff05::101` resolve to the same published `FF0X` NTP assignment.
-- A single alias in a repeated XML element matches its row. Footnoted keys match with or without the trailing note marker. If `value` misses, the notice can name a matching column or suggest a `contains` search and give the number of rows per column. Nested RFC citations carry their section numbers in the field where IANA cites them. Exact field searches also accept the original bare citation.
-- Pages whole records by `cursor` / `next_cursor` (pages after the first carry `offset`) within the effective `limit` (at most 1,400, default 25); field text and metadata lists are returned whole, preserving paragraph boundaries and artwork spacing
-- A registry with several sub-registries and none chosen returns `subregistries[]` instead of records; a table that nests tables lists them in `subregistries[]` on its first page, and a sub-registry read carries the registry's own notes and footnotes in `registry_notes[]`
-- Empty pointer tables name the registries referenced by their notes and the tools that read them.
-- Record `references` include citations nested in fields, with distinct sections kept separately. For example, `2001:2::/48` links to both RFC 5180 and its erratum 1752. Registration templates appear as links alongside the original `fields.file` path.
-- Failures carry `unknown_registry`, `unknown_subregistry`, `unknown_field`, `non_xml_registry`, `invalid_cursor`, or `cursor_mismatch`
+- A repeated XML element matches by individual value, and trailing footnote markers are optional. Check the notice for alternate columns or a `contains` search before treating a miss as an unregistered value. Equal fields rank first for `contains` unless an address lookup determines the order.
+- Repeat the same filters to page whole records by `cursor` / `next_cursor` (pages after the first carry `offset`) within the effective `limit` (at most 1,400, default 25). Field text and metadata lists are returned whole, preserving paragraph boundaries and artwork spacing
+- The first page lists directly nested tables and includes root notes in `registry_notes[]` for a sub-registry. Empty pointer tables identify the referenced registries and tools.
+- `references` keeps nested citations and their distinct `section`, `appendix`, `table` and `page` locators. Exact field searches also accept earlier citation spellings. Registration templates appear as links alongside `fields.file`.
+- `unknown_registry` can suggest parent registries for a sub-registry id. `non_xml_registry` retains file links and suggests related lookups for RDAP bootstrap files. Other failures include `unknown_subregistry`, `unknown_field`, `invalid_cursor` and `cursor_mismatch`.
 
 ## Features
 
@@ -147,17 +157,17 @@ IANA-specific:
 
 - Live, keyless reads of the IANA registry files, the RFC Editor's per-RFC JSON, and the IETF Datatracker
 - Registries load on first use and stay cached for 24 hours before revalidating; when a refresh fails, a cached copy up to 7 days old answers with `source.stale: true`
-- Per-host request pacing (iana.org, rfc-editor.org, datatracker.ietf.org) and one 45-second budget per tool call covering every retry and queue wait
+- `www.iana.org` and `data.iana.org` share one request queue. The RFC Editor and Datatracker each have their own. A single 45-second budget covers all retries and queue waits per call.
 - Generic records keep the registry's XML element names as field names (`rec` is the Recommended column)
 - Contact, designated-expert, and registrant-person fields are dropped, and email addresses in free text become `[email removed]`
 
 Agent-friendly output:
 
-- A generic registry miss means no rows matched the selected table and filters. Follow any column or token-search hint before concluding an identifier is unregistered. Curated lookup misses carry a `notice`, unknown documents carry `guidance`, and invalid language tags carry `issues[]`.
-- Uniform lookup contract: every lookup takes exactly one mode key and fails `mode_required` otherwise; positive safe-integer `limit` values clamp to each tool’s row cap. The default is 25, or 15 for registry search. Clamped calls disclose `requested_limit` and `effective_limit` on both surfaces, including exact and empty modes. List modes (`keyword`, `organization`, `description`) page with `offset` and return `next_offset`, `totalCount`, `shown`, and `truncated`
+- The server accepts aliases such as `registry_id`, `subregistry_id`, `next_cursor`, `next_offset`, and `next_ids_offset` on the corresponding tools. Supply only one spelling per input. Both schema modes advertise canonical keys, and format errors give examples of accepted formats.
+- Choose one lookup mode per call (`mode_required` otherwise). Positive safe-integer `limit` values clamp to each tool’s row cap. The default is 25, or 15 for registry search. Clamped calls disclose `requested_limit` and `effective_limit` on both surfaces, including exact and empty modes. List modes (`keyword`, `organization`, `description`, TLD filters and registry search) page with `offset` and return `next_offset`, `totalCount`, `shown`, and `truncated`
 - List-mode `found` describes the full match set, even on an empty past-end page; port searches require a named service after transport filtering, and PEN organization searches require an assigned entry
-- Provenance on every registry response: `source` carries the registry file, `registry_updated`, `fetched_at`, and `stale`
-- Typed failures with recovery hints: every tool declares `upstream_unreadable` (`index_unreadable` for search) and `pacer_shed`, which carries `retryAfter` when this server's own request queue is full
+- `source` identifies the file, `fetched_at` and `stale`. Registry dates appear as `registry_updated` when available. The root zone uses `generated` for export time and `last_updated` on each entry.
+- Typed failures with recovery hints: every tool declares `upstream_unreadable` (`index_unreadable` for search) and `pacer_shed`, which carries `retryAfter` in seconds when this server's own request queue is full
 
 ## Getting started
 
@@ -226,7 +236,7 @@ When enabled, the server sends a summary to `https://telemetry.cyanheads.com/v1/
 
 ### Prerequisites
 
-- [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+- [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 - No API key or account: IANA, the RFC Editor, and the IETF Datatracker are all keyless.
 
 ### Installation
@@ -305,12 +315,12 @@ MCP_TRANSPORT_TYPE=http MCP_HTTP_PORT=3010 bunx @cyanheads/iana-registries-mcp-s
 | Directory | Purpose |
 |:---|:---|
 | `src/index.ts` | `createApp()` entry point: registers the tools and starts and stops the services. |
-| `src/mcp-server/tools/definitions` | Tool definitions (`*.tool.ts`), ten tools. |
-| `src/mcp-server/tools/shared` | Schemas, list paging and notices, and markdown helpers the tools share. |
-| `src/services/upstream` | Paced, budgeted HTTP client for iana.org, rfc-editor.org, and datatracker.ietf.org. |
-| `src/services/registry` | Registry cache and parsers: XML registries, the PEN list, language subtag and extension registries, the protocol index and its ranked search, BCP 47 tag analysis, and personal-data scrubbing. |
+| `src/mcp-server/tools/definitions` | Tool definitions (`*.tool.ts`), eleven tools. |
+| `src/mcp-server/tools/shared` | Schemas, paging, notices, citation parsing, table selection, record matching and Markdown helpers. |
+| `src/services/upstream` | Paced, budgeted HTTP client for www.iana.org, data.iana.org, rfc-editor.org, and datatracker.ietf.org. |
+| `src/services/registry` | Registry cache and parsers: XML registries, the root zone export, the PEN list, language subtag and extension registries, the protocol index and its ranked search, BCP 47 tag analysis, and personal-data scrubbing. |
 | `src/services/media-template` | Media type registration template reader. |
-| `src/services/ietf` | RFC Editor and Datatracker document status. |
+| `src/services/ietf` | RFC Editor and Datatracker document status and RFC replacement chains. |
 | `tests/` | Unit and tool tests, mirroring the `src/` structure. |
 
 ## Development guide
@@ -335,4 +345,4 @@ bun run test
 
 This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
 
-IANA and the IETF Trust dedicate the protocol registries to the public domain under CC0 1.0 ([licensing terms](https://www.iana.org/help/licensing-terms), joint statement of 10 November 2021). RFC documents are excluded from that statement; this server returns RFC metadata only, never RFC text. This project is independent of IANA, the IETF, and the RFC Editor.
+The [IANA and IETF Trust CC0 1.0 dedication](https://www.iana.org/help/licensing-terms) covers the protocol registries. It excludes RFC documents and does not cover the [Root Zone Database export](https://data.iana.org/TLD/v1/tlds.json). The server returns RFC metadata only. This project is independent of IANA, the IETF, and the RFC Editor.

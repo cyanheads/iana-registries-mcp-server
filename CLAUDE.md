@@ -2,9 +2,9 @@
 
 **Server:** iana-registries-mcp-server
 **Version:** 0.3.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -46,7 +46,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ### Tool
 
-Trimmed from `src/mcp-server/tools/definitions/lookup-http-status.tool.ts`. Every lookup follows this shape: flat optional mode keys with exactly one required, a typed `mode_required` failure, the list `enrichment` block written first, one call budget, and a miss returned as a result.
+Trimmed from `src/mcp-server/tools/definitions/lookup-http-status.tool.ts`. Lookups select one mode, initialize list enrichment first, share one call budget and return a miss as a result. `iana_lookup_tld` accepts multiple filters in list mode. Declare input aliases separately from the advertised keys and give format errors a valid example.
 
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
@@ -56,17 +56,18 @@ import { requireTable } from '@/services/registry/registry-tables.js';
 import { startCallBudget } from '@/services/upstream/call-budget.js';
 import { initializeList, offsetIgnored, offsetListEnrichment } from '../shared/list-enrichment.js';
 import { inline, sourceLines } from '../shared/markdown.js';
-import { blankAsUnset, integerInput, limitInput, offsetInput, SourceSchema, searchWords } from '../shared/schemas.js';
+import { integerInput, limitInput, offsetInput, optionalSearchInput, SourceSchema, wholeNumber } from '../shared/schemas.js';
 
 export const lookupHttpStatus = tool('iana_lookup_http_status', {
   title: 'Look up an HTTP status code',
   description: 'Look up an HTTP status code in the IANA registry, or search reason phrases. Pass exactly one of `code` (100–599) or `keyword` (e.g. "too many"). …',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { query: 'keyword', status_code: 'code', next_offset: 'offset' },
   input: z.object({
-    code: integerInput(z.number().int().min(100).max(599).optional()).describe(
+    code: integerInput(wholeNumber('Pass an HTTP status code from 100 to 599, such as 404. For a phrase, use keyword.', 100, 599).optional()).describe(
       'Status code to look up, 100–599 (a digit string such as "429" also works). Pass this or keyword, not both.',
     ),
-    keyword: blankAsUnset(searchWords().optional()).describe(
+    keyword: optionalSearchInput().describe(
       'Words matched as whole tokens against registered reason phrases, e.g. "too many". Pass this or code, not both.',
     ),
     limit: limitInput(100, 25),
@@ -143,8 +144,8 @@ export const lookupHttpStatus = tool('iana_lookup_http_status', {
 
 ```ts
 await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
+  name: 'iana-registries-mcp-server',
+  title: 'iana-registries-mcp-server',
   websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
   description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
   icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
@@ -242,7 +243,10 @@ src/
     registry/
       registry-store.ts                 # Cached registry sources: 24 h fresh, revalidate, stale copy up to 7 days
       registry-tables.ts                # Table selection over a parsed XML registry
+      root-zone.ts                      # Root Zone Database JSON and public delegation fields
+      address-matcher.ts                # Address and prefix containment
       xml-registry-parser.ts            # Generic IANA XML registry parser (drops person data)
+      xml-document-closure.ts           # XML document completeness checks
       protocol-index-parser.ts          # IANA protocol index page parser
       pen-parser.ts                     # enterprise-numbers.txt parser
       language-registry-parser.ts       # Language Subtag Registry (record-jar) parser
@@ -257,12 +261,13 @@ src/
       media-template-reader.ts          # Media type registration templates (LRU 256, 24 h)
       template-statements.ts            # The three statements a template read keeps
     ietf/
-      ietf-doc-service.ts               # RFC Editor + Datatracker document status (uncached)
+      ietf-doc-service.ts               # Live document status and complete RFC obsolescence graph (24 h)
+      rfc-successors.ts                 # Terminal replacements checked against direct RFC Editor relations
       types.ts                          # IETF document types
   mcp-server/
     tools/
-      definitions/                      # 10 tool definitions (*.tool.ts) + index.ts barrel
-      shared/                           # schemas.ts, list-enrichment.ts, markdown.ts
+      definitions/                      # 11 tool definitions (*.tool.ts) + index.ts barrel
+      shared/                           # Schemas, paging, Markdown, document citations, table selection and record matching
 ```
 
 The root `skills/iana-registries-guide/` publishes the registry-to-document guide through plugin discovery, npm, Docker, MCPB, and the framework Skills extension (`createApp({ skills: 'skills' })`). The framework serves its MCP skill resource; there are no custom registry resources or prompts. `src/config/` defines the `IANA_CLAMP_LIMITS` and `IANA_WIDEN_INPUT_SCHEMAS` switches.
@@ -344,8 +349,6 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 **Runtime:** Scripts use Bun's native TypeScript execution — `bun run <cmd>` is the standard invocation. `npm run <cmd>` also works (npm delegates to bun).
 
-Keep `fast-check` on the latest 4.x patch while the framework requires `^4.9.0`. Remove its `devcheck.config.json` allowlist entry when the framework accepts 5.x.
-
 | Command | Purpose |
 |:--------|:--------|
 | `bun run build` | Compile TypeScript |
@@ -355,7 +358,7 @@ Keep `fast-check` on the latest 4.x patch while the framework requires `^4.9.0`.
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — author, env-var parity, `.mcpbignore` coverage, plugin manifests, published `skills/` (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — author, env-var parity, `.mcpbignore` coverage, plugin manifests, published `skills/`, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -434,13 +437,13 @@ import { getRegistryStore } from '@/services/registry/registry-store.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`). A transform in input lists as its input type. Output schemas have no transforms.
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, no `console`
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch
 - [ ] `format()` renders all data the LLM needs — different clients forward different surfaces (Claude Code → `structuredContent`, Claude Desktop → `content[]`); both must carry the same data
 - [ ] Upstream text in `format()` passes through `quote()` or `inline()` (`shared/markdown.ts`); `structuredContent` keeps it verbatim
-- [ ] Personal data stays out in the service layer: person elements dropped at parse, free text through `scrubEmails()` (`services/registry/personal-data.ts`)
+- [ ] Personal data stays out in the service layer: drop XML person elements and root-zone contact and address fields at parse, free text through `scrubEmails()` (`services/registry/personal-data.ts`)
 - [ ] Handlers call `startCallBudget(ctx)` once and pass the budget to every service call
 - [ ] List tools call `initializeList()` first, use its effective limit, and disclose once through the returned `disclose()`; clamped calls expose `requested_limit` and `effective_limit`
 - [ ] If wrapping external API: raw/domain/output schemas reviewed against real upstream sparsity/nullability before finalizing required vs optional fields
