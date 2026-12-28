@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-28
+
+Look up top-level domains in the IANA Root Zone Database, filter records across tables by date and trace obsolete RFCs to their replacements.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-26
 
 Registry records expose citations nested in fields, and RFC status lookups recognize section and appendix references copied from IANA.
