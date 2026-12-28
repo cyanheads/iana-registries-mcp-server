@@ -34,6 +34,7 @@ import {
   optionalSearchInput,
   ReferenceSchema,
   SourceSchema,
+  wholeNumber,
 } from '../shared/schemas.js';
 
 /** The sub-registry holding the status codes. */
@@ -107,8 +108,15 @@ export const lookupHttpStatus = tool('iana_lookup_http_status', {
   description:
     'Look up an HTTP status code in the IANA registry, or search reason phrases. Pass exactly one of `code` (100–599) or `keyword` (e.g. "too many"). Returns the registered phrase, its class, defining reference with section, and whether it is temporary, obsoleted, or unused; an unassigned code returns found: false with the unassigned range it falls in.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { query: 'keyword', status_code: 'code', next_offset: 'offset' },
   input: z.object({
-    code: integerInput(z.number().int().min(100).max(599).optional()).describe(
+    code: integerInput(
+      wholeNumber(
+        'Pass an HTTP status code from 100 to 599, such as 404. For a phrase, use keyword.',
+        100,
+        599,
+      ).optional(),
+    ).describe(
       'Status code to look up, 100–599 (a digit string such as "429" also works). Pass this or keyword, not both.',
     ),
     keyword: optionalSearchInput().describe(

@@ -24,6 +24,7 @@ import {
 import { inline, joinLines, quote, referenceLines, sourceLines } from '../shared/markdown.js';
 import {
   blankAsUnset,
+  formattedString,
   limitInput,
   offsetInput,
   optionalSearchInput,
@@ -164,9 +165,19 @@ export const lookupLanguageTag = tool('iana_lookup_language_tag', {
   description:
     'Parse and validate a BCP 47 language tag against the IANA Language Subtag Registry, or search subtags by description. Pass exactly one of `tag` (e.g. "zh-Hant-TW", "sr-Latn", "en_US") or `description` (e.g. "Swiss German"). A tag is split into language, extlang, script, region, variant, extension, and private-use parts; deprecated subtags report their preferred value, and a canonical tag is returned when valid. Extension singleton allocation and defining RFCs are optional metadata; allocation never validates extension content or changes base validity. A single subtag registered under several types (e.g. "TW") lists the other types.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: {
+    language_tag: 'tag',
+    query: 'description',
+    keyword: 'description',
+    next_offset: 'offset',
+  },
   input: z.object({
     tag: rawStringInput(
-      z.string().max(100).regex(TAG_PATTERN).optional(),
+      formattedString(
+        TAG_PATTERN,
+        'Pass one BCP 47 tag such as "zh-Hant-TW". For a language name, use description.',
+        100,
+      ).optional(),
       /^\s*(?:(?=[A-Za-z0-9_-]{1,100}(?:\s|$))[A-Za-z0-9]{1,8}(?:[-_][A-Za-z0-9]{1,8})*\s*)?$/,
       (trimmed) => trimmed.replace(/_/g, '-'),
     ).describe(

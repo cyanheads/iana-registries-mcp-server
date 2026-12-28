@@ -46,6 +46,7 @@ import {
 } from '../shared/markdown.js';
 import {
   blankAsUnset,
+  formattedString,
   limitInput,
   offsetInput,
   optionalSearchInput,
@@ -208,9 +209,13 @@ export const lookupMediaType = tool('iana_lookup_media_type', {
   description:
     'Look up registered media (MIME) types. Pass exactly one of `type` (a full name such as "application/json"; parameters after ";" are ignored) or `keyword` (words matched against registered type names and status annotations, e.g. "geo json"; never against file extensions). An exact `type` lookup also reads the registration template and returns its file-extension, intended-usage, and deprecated-alias statements as written, each only when the template has it. Some registered types have no registration template (`template.available: false`); their references are the defining documents. Deprecated and obsoleted types are reported with their replacement when the registry names one. Unregistered "x-" types are not in the registry.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { query: 'keyword', mime_type: 'type', media_type: 'type', next_offset: 'offset' },
   input: z.object({
     type: rawStringInput(
-      z.string().regex(TYPE_PATTERN).optional(),
+      formattedString(
+        TYPE_PATTERN,
+        'Pass a full type/subtype such as "application/pdf". For part of a name, use keyword.',
+      ).optional(),
       /^\s*(?:[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\s*(?:;[\s\S]*)?)?$/,
       (trimmed) => (trimmed.split(';')[0] ?? '').trim().toLowerCase(),
     ).describe(

@@ -36,6 +36,7 @@ import {
 } from '../shared/markdown.js';
 import {
   blankAsUnset,
+  formattedString,
   integerInput,
   limitInput,
   offsetInput,
@@ -43,6 +44,7 @@ import {
   ReferenceSchema,
   rawStringInput,
   SourceSchema,
+  wholeNumber,
 } from '../shared/schemas.js';
 
 /** The registry keeps every row at its root. */
@@ -165,12 +167,27 @@ export const lookupPort = tool('iana_lookup_port', {
   description:
     'Look up IANA service name and transport protocol port assignments. Pass exactly one of `port` (a number, 0–65535), `service` (an exact service name such as "postgresql"), or `keyword` (words matched against service names and descriptions). Results list every transport (tcp, udp, sctp, dccp) separately, report the registry range row containing an unassigned port, and classify the port as System (0–1023), User (1024–49151), or Dynamic/Private (49152–65535). Service names registered without a port (DNS-SD names) appear with no port.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: {
+    query: 'keyword',
+    service_name: 'service',
+    protocol: 'transport',
+    next_offset: 'offset',
+  },
   input: z.object({
-    port: integerInput(z.number().int().min(0).max(65535).optional()).describe(
+    port: integerInput(
+      wholeNumber(
+        'Pass a port number from 0 to 65535, such as 443. Put tcp, udp, sctp or dccp in transport. For a name, use service.',
+        0,
+        65535,
+      ).optional(),
+    ).describe(
       'Port number, 0–65535 (a digit string such as "443" also works). Returns every row for that port plus the range row containing it. Pass exactly one of port, service, or keyword.',
     ),
     service: rawStringInput(
-      z.string().regex(SERVICE_NAME).optional(),
+      formattedString(
+        SERVICE_NAME,
+        'Pass one service name of up to 15 characters, such as "https". For words, use keyword.',
+      ).optional(),
       /^\s*(?:[A-Za-z0-9+*/._-]{1,15}\s*)?$/,
       (trimmed) => trimmed.toLowerCase(),
     ).describe(

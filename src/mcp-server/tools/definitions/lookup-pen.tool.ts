@@ -98,11 +98,18 @@ export const lookupPen = tool('iana_lookup_pen', {
   description:
     'Look up a Private Enterprise Number (PEN). Pass exactly one of `pen` (a number such as 32473, or an OID under 1.3.6.1.4.1 such as 1.3.6.1.4.1.32473.1.2) or `organization` (words matched against organization names). Returns the organization and its OID prefix. Arcs below the enterprise number are assigned by the enterprise, not IANA. Contact details are not returned.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: {
+    oid: 'pen',
+    number: 'pen',
+    query: 'organization',
+    keyword: 'organization',
+    next_offset: 'offset',
+  },
   input: z.object({
     // Refinement gives readable syntax errors; metadata advertises the same raw grammar.
     pen: normalizedInput(
       z
-        .string()
+        .string(PEN_SYNTAX_HINT)
         .refine(validPen, PEN_SYNTAX_HINT)
         .optional()
         .meta({ pattern: RAW_PEN_PATTERN.source }),

@@ -31,6 +31,7 @@ import {
 } from '../shared/markdown.js';
 import {
   blankAsUnset,
+  formattedString,
   limitInput,
   offsetInput,
   optionalSearchInput,
@@ -65,12 +66,13 @@ export const lookupHttpField = tool('iana_lookup_http_field', {
   description:
     'Look up a registered HTTP field (header or trailer) name. Pass exactly one of `name` (case-insensitive, e.g. "Cache-Status") or `keyword` (words matched against field names and comments). Returns the registration status — permanent, provisional, deprecated, or obsoleted — the Structured Field type when registered, and the defining reference. Many widely used headers are unregistered; a miss means only that IANA has no entry.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { query: 'keyword', header: 'name', next_offset: 'offset' },
   input: z.object({
     name: rawStringInput(
-      z
-        .string()
-        .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/)
-        .optional(),
+      formattedString(
+        /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/,
+        'Pass one HTTP field name such as "Content-Type". For words, use keyword.',
+      ).optional(),
       /^\s*(?:[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}:?\s*)?$/,
       (trimmed) => trimmed.replace(/:$/, ''),
     ).describe(

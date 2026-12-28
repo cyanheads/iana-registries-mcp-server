@@ -32,6 +32,7 @@ import {
 } from '../shared/markdown.js';
 import {
   blankAsUnset,
+  formattedString,
   limitInput,
   offsetInput,
   optionalSearchInput,
@@ -81,12 +82,13 @@ export const lookupUriScheme = tool('iana_lookup_uri_scheme', {
   description:
     'Look up a registered URI scheme. Pass exactly one of `scheme` (e.g. "mailto"; a trailing ":" or "://" is ignored) or `keyword` (words matched against scheme names and descriptions). Returns the status — permanent, provisional, or historical — description, references, and well-known URI support.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { query: 'keyword', next_offset: 'offset' },
   input: z.object({
     scheme: rawStringInput(
-      z
-        .string()
-        .regex(/^[a-z][a-z0-9+.-]{0,63}$/)
-        .optional(),
+      formattedString(
+        /^[a-z][a-z0-9+.-]{0,63}$/,
+        'Pass one scheme such as "https". Start with a letter and use up to 63 more letters, digits, "+", "." or "-". For words, use keyword.',
+      ).optional(),
       /^\s*(?:[A-Za-z][A-Za-z0-9+.-]{0,63}(?::(?:\/\/)?)?\s*)?$/,
       (trimmed) => trimmed.replace(/:(?:\/\/)?$/, '').toLowerCase(),
     ).describe(
