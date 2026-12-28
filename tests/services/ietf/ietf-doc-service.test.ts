@@ -223,7 +223,99 @@ describe('relatedDocumentsUrl', () => {
       'target__name__in',
       'relationship',
       'relationship__in',
+      'offset',
     ]);
+  });
+});
+
+describe('IetfDocService.getCurrentSuccessors', () => {
+  const first =
+    'https://datatracker.ietf.org/api/v1/doc/relateddocument/?format=json&limit=1000&relationship=obs';
+  const second = `${first}&offset=1000`;
+  const next = '/api/v1/doc/relateddocument/?format=json&relationship=obs&limit=1000&offset=1000';
+  const start = {
+    meta: { limit: 1000, offset: 0, total_count: 1001, next },
+    objects: Array.from({ length: 1000 }, (_, i) => edge('obs', `rfc${i + 2}`, `rfc${i + 1}`)),
+  };
+  const end = {
+    meta: { limit: 1000, offset: 1000, total_count: 1001, next: null },
+    objects: [edge('obs', 'rfc1002', 'rfc1001')],
+  };
+  const input = new Map([['RFC 1', ['RFC 2']]]);
+
+  it('checks every page before caching, expires after a day and recovers after a failed refresh', async () => {
+    const s = setup();
+    s.serve({ [first]: () => jsonResponse(start), [second]: () => jsonResponse(end) });
+    const read = (budget = s.budget()) => s.service.getCurrentSuccessors(input, budget);
+    expect((await value(read)).get('RFC 1')).toEqual(['RFC 1002']);
+    expect(s.urls()).toEqual([first, second]);
+    vi.advanceTimersByTime(86_399_000);
+    expect((await value(() => read(exhausted(s.budget())))).get('RFC 1')).toEqual(['RFC 1002']);
+    vi.advanceTimersByTime(1000);
+    s.serve({ [second]: () => statusResponse(503) });
+    expect((await rejection(read)).data).toMatchObject({ status: 503 });
+    s.serve({ [second]: () => jsonResponse(end) });
+    expect((await value(read)).get('RFC 1')).toEqual(['RFC 1002']);
+    expect(s.urls().filter((url) => url === first)).toHaveLength(3);
+  });
+
+  it.each([
+    ['wrong offset', { ...end, meta: { ...end.meta, offset: 0 } }],
+    ['changed total', { ...end, meta: { ...end.meta, total_count: 1002 } }],
+    ['duplicate', { ...end, objects: [start.objects[0]] }],
+    ['extra page', { ...end, meta: { ...end.meta, next } }],
+    ['short page', { ...end, objects: [] }],
+    ['wrong relation', { ...end, objects: [edge('updates', 'rfc1002', 'rfc1001')] }],
+    ['wrong source', { ...end, objects: [edge('obs', 'draft-a', 'rfc1001')] }],
+    ['wrong target', { ...end, objects: [edge('obs', 'rfc1002', 'x')] }],
+  ])('rejects %s without caching partial results', async (_, bad) => {
+    const s = setup();
+    s.serve({ [first]: () => jsonResponse(start), [second]: () => jsonResponse(bad) });
+    const read = () => s.service.getCurrentSuccessors(input, s.budget());
+    expect((await rejection(read)).data).toMatchObject({ reason: 'upstream_unreadable' });
+    s.serve({ [second]: () => jsonResponse(end) });
+    expect((await value(read)).get('RFC 1')).toEqual(['RFC 1002']);
+    expect(s.urls().at(-2)).toBe(first);
+  });
+
+  it('rejects inconsistent pagination without following a supplied URL', async () => {
+    const s = setup();
+    for (const pointer of [
+      null,
+      'https://[invalid',
+      'https://example.org/x',
+      next.replace('offset=1000', 'offset=0'),
+    ]) {
+      s.serve({
+        [first]: () => jsonResponse({ ...start, meta: { ...start.meta, next: pointer } }),
+      });
+      expect(
+        (await rejection(() => s.service.getCurrentSuccessors(input, s.budget()))).data,
+      ).toMatchObject({ reason: 'upstream_unreadable' });
+    }
+    expect(new Set(s.urls())).toEqual(new Set([first]));
+  });
+
+  it('isolates cancellation and allowances between overlapping cold reads', async () => {
+    const s = setup();
+    const controller = new AbortController();
+    let count = 0;
+    s.serve({
+      [first]: () => jsonResponse(start),
+      [second]: (req) => (++count === 1 ? hang(req) : jsonResponse(end)),
+    });
+    const cancelled = { ...makeBudget(45_000, controller.signal), requests: { datatracker: 2 } };
+    const other = { ...makeBudget(), requests: { datatracker: 2 } };
+    const pending = s.service.getCurrentSuccessors(input, cancelled);
+    const check = expect(pending).rejects.toThrow('left');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.urls()).toEqual([first, second]);
+    const success = s.service.getCurrentSuccessors(input, other);
+    controller.abort(new Error('left'));
+    await check;
+    expect((await value(() => success)).get('RFC 1')).toEqual(['RFC 1002']);
+    expect(cancelled.requests.datatracker).toBe(0);
+    expect(other.requests.datatracker).toBe(0);
   });
 });
 

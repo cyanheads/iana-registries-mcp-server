@@ -256,6 +256,9 @@ describe('schema and clamp switches', () => {
         expect(typeof advertised === 'object' && Array.isArray(advertised.anyOf)).toBe(union);
         expect(limit.parse(' 100 ')).toBe(100);
         expect(limit.safeParse('101').success).toBe(clamp === 'true');
+        if (clamp === 'false') {
+          expect(limit.safeParse(101).error?.issues[0]?.message).toContain('1 to 100');
+        }
         expect(configuredOffsetInput().parse(' 42 ')).toBe(42);
       } finally {
         vi.unstubAllEnvs();

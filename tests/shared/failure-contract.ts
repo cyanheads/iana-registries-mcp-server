@@ -177,8 +177,9 @@ export function describeFailureContract(c: FailureContractCase): void {
       expect(out.isError).toBe(true);
       expect(out.structured.error).toMatchObject({
         code: JsonRpcErrorCode.RateLimited,
-        data: { status: 429, retryAfter: '1', retryAttempts: 3 },
+        data: { status: 429, retryAfter: 1, retryAttempts: 3 },
       });
+      expect(out.text).toContain('retry after 1 s');
       expect(s.fetches()).toBe(3);
     });
 

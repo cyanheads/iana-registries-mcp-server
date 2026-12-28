@@ -6,9 +6,33 @@
 /** Per-item limit after URL query and fragment removal. */
 export const MAX_ID_LENGTH = 200;
 
-const NUMERIC = /^\d+(?:\.\d+)*$/;
-const LOCATOR_START = /^(?:sections?\b|appendix\b|§)/i;
-const SUFFIX_START = /^(?:\(\s*)?(?:sections?\b|appendix\b|§)/i;
+const SECTION = /^(?:\d+|[a-z](?=\.))(?:\.(?:\d+|[a-z]))*$/i;
+const APPENDIX = /^[a-z](?:\.\d+)*$/i;
+const LOCATOR_START = /^(?:sections?\b|append(?:ix|ices)\b|§)/i;
+const SUFFIX_START = /^(?:\(\s*)?(?:sections?\b|append(?:ix|ices)\b|§)/i;
+
+/** Commas can continue only a plural list. A range is one locator regardless of its endpoints. */
+function locatorItems(text: string, appendix: boolean): string[] | undefined {
+  const labels: string[] = [];
+  for (const item of text.split(',')) {
+    const part = labels.length ? item.trimStart().replace(/^(?:and\b|&)/i, '') : item;
+    for (const token of part.split(/\band\b|&/i)) {
+      const value = token.trim();
+      const ends = value.split(/[-–—]/);
+      if (ends.length > 2 || !ends.every((end) => (appendix ? APPENDIX : SECTION).test(end.trim())))
+        return;
+      const label = appendix
+        ? ends.length === 2
+          ? 'Appendices'
+          : 'Appendix'
+        : ends.length === 2
+          ? 'Sections'
+          : 'Section';
+      labels.push(`${label} ${ends.length === 2 ? value : value.toUpperCase()}`);
+    }
+  }
+  return labels;
+}
 
 /** Strip the URL tail before checking length, retaining citation punctuation and locators. */
 function withoutUrlTail(item: string): string {
@@ -34,7 +58,7 @@ function isDocument(id: string): boolean {
 
 /**
  * A comma separates documents except before a trailing locator or within a
- * plural Sections list. Look ahead to distinguish "RFC 1, Sections 2, 3"
+ * plural locator list. Look ahead to distinguish "RFC 1, Sections 2, 3"
  * from "RFC 1, Sections 2, 3 of RFC 4". Join each numeric run only once.
  */
 function appendGroup(items: string[], parts: string[]) {
@@ -49,28 +73,46 @@ function appendGroup(items: string[], parts: string[]) {
       SUFFIX_START.test(part) &&
       !/\bof\s+/i.test(part) &&
       isDocument(previous);
-    const plural = /(?:^|[\s(])sections\s+\d+(?:\.\d+)*$/i.exec(part);
+    const plural = /(?:^|[\s(])(?:sections\b|appendices\b)|§§/i.exec(part);
     if (plural) {
       const prefix = part.slice(0, plural.index + (part[plural.index] === '(' ? 1 : 0)).trimEnd();
-      let last = i;
-      while (NUMERIC.test(parts[last + 1] ?? '')) last++;
-      const next = parts[last + 1] ?? '';
-      if (!prefix && /^\d+(?:\.\d+)*\s+of\s+/i.test(next)) {
-        suffix = false;
-        i = last + 1;
-      } else if (prefix.endsWith('(')) {
-        // A missing ')' invalidates the citation without turning its sections into RFCs.
-        if (suffix || isDocument(prefix.slice(0, -1).trimEnd())) {
-          i = /^\d+(?:\.\d+)*\s*\)$/.test(next) ? last + 1 : last;
+      const appendix = /appendices/i.test(plural[0]);
+      const firstValue = part.slice(plural.index + plural[0].length);
+      const wrapped = prefix.endsWith('(');
+      const attached = suffix || isDocument(wrapped ? prefix.slice(0, -1).trimEnd() : prefix);
+      if ((attached || !prefix) && locatorItems(firstValue, appendix)) {
+        let last = i;
+        while (last + 1 < parts.length) {
+          const next = parts[last + 1] ?? '';
+          const of = !prefix ? /\sof\s+/i.exec(next) : null;
+          const close = wrapped && next.endsWith(')');
+          const value = next.slice(0, of?.index ?? (close ? -1 : undefined));
+          if (!locatorItems(value.replace(/^(?:and\b|&)/i, ''), appendix)) break;
+          last++;
+          if (of) {
+            suffix = false;
+            i = last;
+            break;
+          }
+          if (close) break;
         }
-      } else if (suffix || isDocument(prefix)) i = last;
+        if (attached) i = last;
+      }
       if (i > start) part = parts.slice(start, i + 1).join(', ');
     }
     if (suffix) {
-      items[items.length - 1] = `${previous}, ${part}`;
-    } else {
-      items.push(part);
+      const joined = `${previous}, ${part}`;
+      // Keep unclosed groups and oversized citations intact for classification and validation.
+      if (
+        (part.startsWith('(') && !part.endsWith(')')) ||
+        joined.length > MAX_ID_LENGTH ||
+        classify(joined).locators
+      ) {
+        items[items.length - 1] = joined;
+        continue;
+      }
     }
+    items.push(part);
   }
 }
 
@@ -181,18 +223,12 @@ function unbracket(text: string): string {
 /** Keep Section A.1 distinct from Appendix A.1, even across aliases of one document. */
 function parseLocators(text: string): Set<string> | undefined {
   if (text.startsWith('(') && text.endsWith(')')) text = text.slice(1, -1).trim();
-  const plural = /^sections\s+(.+)$/i.exec(text)?.[1];
-  if (plural) {
-    const numbers = plural.split(',').map((number) => number.trim());
-    if (numbers.every((number) => NUMERIC.test(number)))
-      return new Set(numbers.map((number) => `Section ${number}`));
-    return;
-  }
-  const section = /^(?:section\s+|§\s*)((?:\d+|[a-z](?=\.))(?:\.(?:\d+|[a-z]))*)$/i.exec(text)?.[1];
-  if (section) return new Set([`Section ${section.toUpperCase()}`]);
-  const appendix = /^appendix\s+([a-z](?:\.\d+)*)$/i.exec(text)?.[1];
-  if (appendix) return new Set([`Appendix ${appendix.toUpperCase()}`]);
-  return;
+  const match = /^(?:(sections?|appendix|appendices)\s+|(§§?)\s*)/i.exec(text);
+  if (!match) return;
+  const values = text.slice(match[0].length);
+  if (values.includes(',') && /^(?:section|appendix|§)$/i.test(match[0].trim())) return;
+  const labels = locatorItems(values, /^append/i.test(match[0]));
+  return labels && new Set(labels);
 }
 
 /** Read either a bracketed citation or a bracketed id, never nested brackets. */
@@ -207,7 +243,7 @@ export function classify(raw: string): Requested {
       if (locators) citation = text.slice(of.index + of[0].length);
     }
   } else {
-    const suffix = /(?:,\s*|\s|(?=[(§]))((?:\(|sections?\b|appendix\b|§).*)$/i.exec(text);
+    const suffix = /(?:,\s*|\s|(?=[(§]))((?:\(|sections?\b|append(?:ix|ices)\b|§).*)$/i.exec(text);
     if (suffix?.[1]) {
       locators = parseLocators(suffix[1].replace(/^\(rfc\)\s*(?=§)/i, ''));
       if (locators) citation = text.slice(0, suffix.index).trim();

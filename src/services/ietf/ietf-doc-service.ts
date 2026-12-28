@@ -4,11 +4,10 @@
  * and the IETF Datatracker — `doc.json` for stream, group, and draft state, and
  * the REST API's `relateddocument` table for replaces, replaced-by, and
  * became-RFC edges and for the `contains` edges that tie a BCP, STD, or FYI
- * series to its member RFCs. Every read is one `small`-profile request inside
- * the caller's budget, with no cache. Datatracker answers an unrecognized query
+ * series to its member RFCs. Only the complete RFC obsolescence graph is cached.
+ * Every page uses the caller's budget. Datatracker answers an unrecognized query
  * parameter with the unfiltered table, so its query strings are built only
- * from {@link DATATRACKER_QUERY_KEYS}, and a page with more after it is
- * unreadable rather than a short list. Author emails and affiliations, the
+ * from {@link DATATRACKER_QUERY_KEYS}. Author emails and affiliations, the
  * responsible AD, and the shepherd are never parsed.
  * @module services/ietf/ietf-doc-service
  */
@@ -17,6 +16,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { scrubEmails } from '../registry/personal-data.js';
 import type { CallBudget } from '../upstream/call-budget.js';
 import { type UpstreamClient, upstreamUnreadable } from '../upstream/upstream-client.js';
+import { currentSuccessors, type SuccessorGraph } from './rfc-successors.js';
 import type {
   DatatrackerGroup,
   DraftLookup,
@@ -46,6 +46,7 @@ export const DATATRACKER_QUERY_KEYS = [
   'target__name__in',
   'relationship',
   'relationship__in',
+  'offset',
 ] as const;
 
 /** A `relateddocument` query: allow-listed keys only. */
@@ -75,7 +76,7 @@ export function datatrackerPageUrl(name: string): string {
   return `${DATATRACKER_ORIGIN}/doc/${encodeURIComponent(name)}/`;
 }
 
-/** The `relateddocument` URL for `filters`, plus `format=json` and `limit=100`, allow-listed keys only. */
+/** Build an allow-listed `relateddocument` URL, defaulting to `format=json` and `limit=100`. */
 export function relatedDocumentsUrl(filters: DatatrackerQuery): string {
   const params: DatatrackerQuery = { format: 'json', limit: '100', ...filters };
   const query = new URLSearchParams();
@@ -126,6 +127,43 @@ const RelatedJsonSchema = z.object({
   meta: z.object({ next: z.string().nullable() }),
   objects: z.array(z.object({ relationship: z.string(), source: z.string(), target: z.string() })),
 });
+
+const OBS_LIMIT = 1000;
+const OBS_TTL_MS = 24 * 60 * 60 * 1000;
+const RfcPath = z.string().regex(/^\/api\/v1\/doc\/document\/rfc[1-9]\d{0,4}\/$/);
+const ObsolescencePage = z.object({
+  meta: RelatedJsonSchema.shape.meta.extend({
+    limit: z.literal(OBS_LIMIT),
+    offset: z.int().nonnegative(),
+    total_count: z.int().positive(),
+  }),
+  objects: z.array(
+    z.object({
+      relationship: z.literal('/api/v1/name/docrelationshipname/obs/'),
+      source: RfcPath,
+      target: RfcPath,
+    }),
+  ),
+});
+
+/** Check the supplied pointer but never use it as a fetch target. */
+function expectedNext(next: string | null, offset: number, total: number) {
+  if (offset === total) return next === null;
+  const actual = next && URL.parse(next, DATATRACKER_ORIGIN);
+  if (!actual) return false;
+  const expected = new URL(obsUrl(offset));
+  actual.searchParams.sort();
+  expected.searchParams.sort();
+  return actual.href === expected.href;
+}
+
+function obsUrl(offset: number) {
+  return relatedDocumentsUrl({
+    relationship: 'obs',
+    limit: String(OBS_LIMIT),
+    ...(offset ? { offset: String(offset) } : {}),
+  });
+}
 
 /** Parses a JSON body against `schema`; malformed or mis-shaped JSON is unreadable (and retried). */
 function parseJson<T>(body: string, schema: z.ZodType<T>, url: string): T {
@@ -245,6 +283,7 @@ export interface IetfDocServiceOptions {
 /** RFC and Internet-Draft status reads against the RFC Editor and Datatracker. */
 export class IetfDocService {
   readonly #client: UpstreamClient;
+  #snapshot: { graph: SuccessorGraph; expiresAtMs: number } | undefined;
 
   constructor(options: IetfDocServiceOptions) {
     this.#client = options.client;
@@ -334,6 +373,65 @@ export class IetfDocService {
       series.set(number, [...(series.get(number) ?? []), seriesId(source)].sort(byNumber));
     }
     return series;
+  }
+
+  /**
+   * Share only completed snapshots. Each cold read keeps its own caller's signal,
+   * deadline and request allowance, even when two callers arrive together.
+   */
+  async getCurrentSuccessors(direct: ReadonlyMap<string, readonly string[]>, budget: CallBudget) {
+    budget.signal.throwIfAborted();
+    const cached = this.#snapshot;
+    const graph =
+      cached && cached.expiresAtMs > Date.now()
+        ? cached.graph
+        : await this.#loadObsolescence(budget);
+    budget.signal.throwIfAborted();
+    const result = currentSuccessors(graph, direct);
+    const incomplete = Array.from(direct).some(([id, edges]) => edges.length && !result.has(id));
+    if (incomplete) {
+      if (this.#snapshot?.graph === graph) this.#snapshot = undefined;
+    } else if (this.#snapshot === cached && graph !== cached?.graph) {
+      this.#snapshot = { graph, expiresAtMs: Date.now() + OBS_TTL_MS };
+    }
+    return result;
+  }
+
+  async #loadObsolescence(budget: CallBudget): Promise<SuccessorGraph> {
+    const graph = new Map<string, Set<string>>();
+    let total: number | undefined;
+    for (let offset = 0; ; offset += OBS_LIMIT) {
+      const url = obsUrl(offset);
+      const { meta, objects } = await this.#client.request(url, {
+        budget,
+        profile: 'small',
+        operation: 'IetfDocService.getCurrentSuccessors',
+        accept: [200],
+        expect: 'json',
+        maxBytes: DATATRACKER_MAX_BYTES,
+        parse: (response) => parseJson(response.body, ObsolescencePage, url),
+      });
+      total ??= meta.total_count;
+      if (
+        meta.offset !== offset ||
+        meta.total_count !== total ||
+        objects.length !== Math.min(OBS_LIMIT, total - offset) ||
+        !expectedNext(meta.next, offset + objects.length, total)
+      ) {
+        throw upstreamUnreadable('Datatracker sent inconsistent RFC obsolescence pages.', { url });
+      }
+      for (const { target, source } of objects) {
+        const id = relationId(lastSegment(target));
+        const successor = relationId(lastSegment(source));
+        const successors = graph.get(id) ?? new Set<string>();
+        if (successors.has(successor)) {
+          throw upstreamUnreadable('Datatracker repeated an RFC obsolescence edge.', { url });
+        }
+        successors.add(successor);
+        graph.set(id, successors);
+      }
+      if (meta.next === null) return graph;
+    }
   }
 
   /** The member RFCs of series `name` ("bcp14") as "RFC N", in ascending order; empty when it has none. */

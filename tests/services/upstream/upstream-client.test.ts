@@ -935,7 +935,7 @@ describe('network failures and HTTP errors', () => {
     const { error } = await settle(() => h.client.request(IANA_URL, options()));
     const failure = asMcpError(error);
     expect(failure.code).toBe(JsonRpcErrorCode.RateLimited);
-    expect(failure.data).toMatchObject({ status: 429, retryAfter: '120' });
+    expect(failure.data).toMatchObject({ status: 429, retryAfter: 120 });
     expect(h.http.calls).toHaveLength(1);
   });
 

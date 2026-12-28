@@ -13,7 +13,7 @@
  * @module services/media-template/media-template-reader
  */
 
-import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import { BoundedCache, logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import type { CallBudget } from '../upstream/call-budget.js';
 import type { UpstreamClient } from '../upstream/upstream-client.js';
 import { extractTemplateStatements, type TemplateStatements } from './template-statements.js';
@@ -45,12 +45,6 @@ export interface MediaTemplateReaderOptions {
   ttlMs?: number;
 }
 
-interface CachedTemplate {
-  page: TemplatePage;
-  /** Reader-clock time of the read. */
-  readAt: number;
-}
-
 /** The page a 200 body is: the no-template sentence alone, after trimming, or a template. */
 function readPage(body: string): TemplatePage {
   return body.trim() === NO_TEMPLATE_PAGE
@@ -61,17 +55,19 @@ function readPage(body: string): TemplatePage {
 /** Cached, best-effort reads of media type registration templates. */
 export class MediaTemplateReader {
   readonly #client: UpstreamClient;
-  readonly #maxEntries: number;
-  readonly #now: () => number;
-  readonly #ttlMs: number;
-  /** Insertion order is recency order: the last entry is the most recently used. */
-  readonly #cache = new Map<string, CachedTemplate>();
+  readonly #cache: BoundedCache<TemplatePage>;
 
   constructor(options: MediaTemplateReaderOptions) {
     this.#client = options.client;
-    this.#maxEntries = options.maxEntries ?? TEMPLATE_CACHE_MAX_ENTRIES;
-    this.#now = options.now ?? Date.now;
-    this.#ttlMs = options.ttlMs ?? TEMPLATE_TTL_MS;
+    const maxEntries = options.maxEntries ?? TEMPLATE_CACHE_MAX_ENTRIES;
+    this.#cache = new BoundedCache({
+      name: 'iana-media-templates',
+      maxEntries,
+      // Allow two bytes per character in a full template plus room for the URL and bookkeeping.
+      maxBytes: maxEntries * (2 * TEMPLATE_MAX_BYTES + 4096),
+      now: options.now ?? Date.now,
+      ttlMs: options.ttlMs ?? TEMPLATE_TTL_MS,
+    });
   }
 
   /**
@@ -82,13 +78,7 @@ export class MediaTemplateReader {
    */
   async read(url: string, budget: CallBudget): Promise<MediaTemplate> {
     const cached = this.#cache.get(url);
-    if (cached) {
-      this.#cache.delete(url);
-      if (this.#now() - cached.readAt < this.#ttlMs) {
-        this.#cache.set(url, cached);
-        return { fetched: true, ...cached.page };
-      }
-    }
+    if (cached) return { fetched: true, ...cached };
 
     let page: TemplatePage | undefined;
     try {
@@ -117,11 +107,7 @@ export class MediaTemplateReader {
       return { fetched: false };
     }
 
-    this.#cache.set(url, { readAt: this.#now(), page });
-    for (const key of this.#cache.keys()) {
-      if (this.#cache.size <= this.#maxEntries) break;
-      this.#cache.delete(key);
-    }
+    this.#cache.set(url, page);
     return { fetched: true, ...page };
   }
 }

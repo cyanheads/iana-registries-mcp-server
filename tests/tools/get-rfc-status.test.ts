@@ -249,23 +249,82 @@ describe('iana_get_rfc_status: citation forms', () => {
     expect(s.fetches()).toBe(21);
   });
 
+  it.each(['garbage Sections 3', 'Sections 3', 'garbage (Sections 3', 'ISO 8001, Sections 3'])(
+    'keeps documents after the unsupported fragment %s',
+    async (fragment) => {
+      const s = boot();
+      serveRfc(s, 4);
+      serveRfc(s, 8002);
+      const out = await call({ ids: `${fragment}, 4, RFC 8002` });
+      expect(docIds(out).slice(-2)).toEqual(['RFC 4', 'RFC 8002']);
+      expect(docs(out)[0]?.kind).toBe('unsupported');
+      expect(out.text).toContain('### RFC 4');
+      expect(out.text).toContain('### RFC 8002');
+      expect(s.fetches()).toBe(5);
+    },
+  );
+
+  it.each(['Sections 1..2', 'Section A', '(Section A)', 'Sections unknown', 'Appendix AB', '§§ x'])(
+    'preserves both documents around an unsupported scalar suffix %s',
+    async (suffix) => {
+      const s = boot();
+      for (const n of [8001, 4, 8002]) serveRfc(s, n);
+      const out = await call({ ids: `RFC 8001, ${suffix}, 4, RFC 8002` });
+      expect(docIds(out)).toEqual(['RFC 8001', suffix, 'RFC 4', 'RFC 8002']);
+      expect(docs(out)[1]?.kind).toBe('unsupported');
+      expect(out.structured.notice).toBeUndefined();
+      expect(out.text).toContain(suffix);
+      expect(out.text).toContain('### RFC 4');
+      expect(out.text).toContain('### RFC 8002');
+      expect(s.fetches()).toBe(7);
+    },
+  );
+
   it.each([
-    'garbage Sections 3',
-    'Sections 3',
-    'garbage (Sections 3',
-    'ISO 8001, Sections 3',
-    'RFC 8001, Sections 1..2',
-    'RFC 8001, Section A',
-  ])('keeps documents after the unsupported fragment %s', async (fragment) => {
+    ['RFC 8446, Sections 4.2 and 4.3', 8446, ['Section 4.2', 'Section 4.3']],
+    ['RFC 9110, Sections 3-5', 9110, ['Sections 3-5']],
+    ['RFC 9110, Appendix A and B', 9110, ['Appendix A', 'Appendix B']],
+    ['RFC 9110, §§ 3, 4', 9110, ['Section 3', 'Section 4']],
+    ['RFC 9110 (Sections 3, 4 and 5)', 9110, ['Section 3', 'Section 4', 'Section 5']],
+    ['Sections 3, 4 and 5 of RFC 9110', 9110, ['Section 3', 'Section 4', 'Section 5']],
+    ['[RFC 9110, §§3 & 4]', 9110, ['Section 3', 'Section 4']],
+    ['RFC 9110, Sections 3, 4, and 5', 9110, ['Section 3', 'Section 4', 'Section 5']],
+    ['RFC 9110, Appendices A–C, D.2 & E', 9110, ['Appendices A–C', 'Appendix D.2', 'Appendix E']],
+    ['RFC 9110, §§3-4, 5–6', 9110, ['Sections 3-4', 'Sections 5–6']],
+    ['RFC 9110, Sections 1-999999999', 9110, ['Sections 1-999999999']],
+  ] as const)('groups %s across all citation input forms', async (id, n, labels) => {
     const s = boot();
-    serveRfc(s, 4);
-    serveRfc(s, 8002);
-    const out = await call({ ids: `${fragment}, 4, RFC 8002` });
-    expect(docIds(out).slice(-2)).toEqual(['RFC 4', 'RFC 8002']);
-    expect(docs(out)[0]?.kind).toBe('unsupported');
-    expect(out.text).toContain('### RFC 4');
-    expect(out.text).toContain('### RFC 8002');
-    expect(s.fetches()).toBe(5);
+    serveRfc(s, n);
+    for (const ids of [id, [id], JSON.stringify([id])]) {
+      const out = await call({ ids });
+      expect(docIds(out)).toEqual([`RFC ${n}`]);
+      expect(out.structured.notice).toBe(
+        labels
+          .map(
+            (label) =>
+              `${label} of RFC ${n} ${label.includes('-') || label.includes('–') ? 'were' : 'was'} ignored; this tool returns document-level status.`,
+          )
+          .join(' '),
+      );
+      expect(out.text).toContain(String(out.structured.notice));
+    }
+    expect(s.fetches()).toBe(9);
+  });
+
+  it('keeps plural aliases on one page and stops at explicit IDs and hard separators', async () => {
+    const s = boot();
+    for (const n of [9110, 8001, 4, 8002]) serveRfc(s, n);
+    const ids = `${Array.from({ length: 10 }, (_, i) => `ISO ${i}`).join(';')};RFC 9110, §§ 3, 4, RFC 8001;4\n8002, Sections 3 & 4 of [RFC9110]`;
+    const first = await call({ ids });
+    expect(first.structured).toMatchObject({ total_ids: 14, next_ids_offset: 10 });
+    expect(first.structured.notice).toBeUndefined();
+    expect(s.fetches()).toBe(0);
+    const out = await call({ ids, ids_offset: 10 });
+    expect(docIds(out)).toEqual(['RFC 9110', 'RFC 8001', 'RFC 4', 'RFC 8002']);
+    expect(out.structured.notice).toBe(
+      'Section 3 of RFC 9110 was ignored; this tool returns document-level status. Section 4 of RFC 9110 was ignored; this tool returns document-level status.',
+    );
+    expect(out.text).toContain(String(out.structured.notice));
   });
 
   it.each([
@@ -531,6 +590,18 @@ describe('iana_get_rfc_status: citation forms', () => {
 });
 
 describe('iana_get_rfc_status: citation characterization', () => {
+  it('binds a plural prefix to the following RFC even after another document', async () => {
+    const s = boot();
+    serveRfc(s, 8001);
+    serveRfc(s, 8002);
+    const out = await call({ ids: 'RFC 8001, Sections 3, 4 of RFC 8002' });
+    expect(docIds(out)).toEqual(['RFC 8001', 'RFC 8002']);
+    expect(out.structured.notice).toBe(
+      'Section 3 of RFC 8002 was ignored; this tool returns document-level status. Section 4 of RFC 8002 was ignored; this tool returns document-level status.',
+    );
+    expect(out.text).toContain(String(out.structured.notice));
+  });
+
   it('ends a singular section at the next comma and keeps array elements independent', async () => {
     const s = boot();
     serveRfc(s, 8001);
@@ -569,6 +640,8 @@ describe('iana_get_rfc_status: citation characterization', () => {
 describe('iana_get_rfc_status: citation timing', () => {
   it.each([
     ['digits', (n: number) => '9'.repeat(n)],
+    ['range', (n: number) => `RFC 9110, §§ 3-${'4'.repeat(n)}x`],
+    ['conjunction', (n: number) => `RFC 9110, Sections 3${' and 4'.repeat(Math.ceil(n / 6))}`],
     ['openers', (n: number) => '['.repeat(n)],
     ['nested brackets', (n: number) => '['.repeat(n / 2) + ']'.repeat(n / 2)],
     [
@@ -2079,8 +2152,9 @@ describe('iana_get_rfc_status: every id failed upstream', () => {
     const out = await call({ ids: ['RFC 8001', 'RFC 8002'] });
     expect(out.structured.error).toMatchObject({
       code: JsonRpcErrorCode.RateLimited,
-      data: { status: 429, retryAfter: '1' },
+      data: { status: 429, retryAfter: 1 },
     });
+    expect(out.text).toContain('retry after 1 s');
   });
 
   it('rethrows a 503 as ServiceUnavailable for a single id', async () => {
@@ -2353,6 +2427,121 @@ describe('iana_get_rfc_status: pacer_shed', () => {
     const out = await call({ ids: ['RFC 8001'] });
     expect(out.isError).toBe(false);
     expect(docs(out)[0]?.found).toBe(true);
+  });
+});
+
+describe('iana_get_rfc_status: current successors', () => {
+  const obs = `${RELATED}?format=json&limit=1000&relationship=obs`;
+  const snapshot = () => {
+    const page = related(
+      edge('obs', 'rfc2', 'rfc1'),
+      edge('obs', 'rfc3', 'rfc1'),
+      edge('obs', 'rfc4', 'rfc2'),
+      edge('obs', 'rfc4', 'rfc3'),
+      edge('obs', 'rfc12', 'rfc3'),
+      edge('obs', 'rfc6', 'rfc5'),
+      edge('obs', 'rfc5', 'rfc6'),
+      edge('obs', 'rfc9', 'rfc8'),
+    );
+    return jsonResponse({ ...page, meta: { ...page.meta, limit: 1000 } });
+  };
+  function obsolete(s: Setup, n: number, ...successors: number[]) {
+    serveRfc(s, n, {
+      rfc: () => jsonResponse(rfcJson(n, { obsoleted_by: successors.map((id) => `RFC${id}`) })),
+    });
+  }
+
+  it('keeps direct edges, deduplicates converging paths and isolates cycles and disagreements', async () => {
+    const s = boot();
+    obsolete(s, 1, 3, 2);
+    obsolete(s, 5, 6);
+    obsolete(s, 8, 10);
+    obsolete(s, 20, 21);
+    obsolete(s, 3, 4, 4);
+    serveRfc(s, 4);
+    s.serve({ [obs]: snapshot });
+    const out = await call({ ids: '1, Sections 2 and 3;5;8;20;4' });
+    expect(s.fetched().at(-1)).toBe(obs);
+    expect(docs(out)[0]?.rfc).toMatchObject({
+      obsoleted_by: ['RFC 3', 'RFC 2'],
+      current_successors: ['RFC 4', 'RFC 12'],
+    });
+    expect(out.text).toContain('**Current successors:** RFC 4, RFC 12');
+    for (const doc of docs(out).slice(1)) expect(doc.rfc).not.toHaveProperty('current_successors');
+    expect(out.structured.notice).toContain(
+      'Current successors were unavailable for RFC 5, RFC 8, RFC 20.',
+    );
+    expect(out.structured.notice).toContain('Section 2 of RFC 1');
+    expect(out.text).toContain(String(out.structured.notice));
+    expect(failed(out)).toEqual([]);
+    const duplicate = await call({ ids: '3' });
+    expect(duplicate.structured.notice).toBe('Current successors were unavailable for RFC 3.');
+    expect(docs(duplicate)[0]?.rfc).not.toHaveProperty('current_successors');
+  });
+
+  it('does not claim an intermediate is terminal when another requested RFC contradicts the graph', async () => {
+    const s = boot();
+    obsolete(s, 1, 2, 3);
+    obsolete(s, 4, 7);
+    s.serve({ [obs]: snapshot });
+    const out = await call({ ids: ['1', '4'] });
+    expect(out.structured.notice).toBe('Current successors were unavailable for RFC 1, RFC 4.');
+    expect(out.text).not.toContain('**Current successors:**');
+    for (const doc of docs(out)) expect(doc.rfc).not.toHaveProperty('current_successors');
+  });
+
+  it('preserves admission, sharing the remaining requests only after primary reads', async () => {
+    const s = boot();
+    const drafts = [...'abcdef'].map((x) => `draft-example-${x}`);
+    for (const name of drafts) serveDraft(s, name);
+    obsolete(s, 1, 2, 3);
+    s.serve({ [obs]: snapshot });
+    const ids = [...drafts, '1', '4'];
+    const cold = await call({ ids });
+    expect(s.fetched()).not.toContain(obs);
+    expect(failed(cold)).toMatchObject([{ id: 'RFC 4', reason: 'request_limit' }]);
+    expect(docs(cold).at(-1)?.rfc).not.toHaveProperty('current_successors');
+    expect(cold.structured.notice).toContain('Current successors were unavailable for RFC 1.');
+    expect(cold.text).toContain(String(cold.structured.notice));
+    await call({ ids: '1' });
+    const warm = await call({ ids });
+    expect(failed(warm)).toEqual(failed(cold));
+    expect(docs(warm).at(-1)?.rfc?.current_successors).toEqual(['RFC 4', 'RFC 12']);
+    expect(warm.text).not.toContain('unavailable');
+    expect(s.fetched().filter((url) => url === obs)).toHaveLength(1);
+  });
+
+  it('retains immediate status, membership and locator notices through a slow graph failure', async () => {
+    const s = boot();
+    obsolete(s, 1, 2, 3);
+    s.serve({ [obs]: hang, [membershipUrl(1)]: hang });
+    const out = await call({ ids: '1, §§ 2, 3' });
+    expect(s.fetched().at(-1)).toBe(obs);
+    expect(docs(out)[0]?.rfc?.obsoleted_by).toEqual(['RFC 2', 'RFC 3']);
+    expect(docs(out)[0]?.rfc).not.toHaveProperty('current_successors');
+    expect(out.structured.notice).toContain('Series membership was unavailable for RFC 1');
+    expect(out.structured.notice).toContain('Current successors were unavailable for RFC 1.');
+    expect(out.structured.notice).toContain('Section 3 of RFC 1');
+    expect(out.text).toContain(String(out.structured.notice));
+  });
+
+  it('propagates cancellation during enrichment', async () => {
+    const s = boot();
+    obsolete(s, 1, 2, 3);
+    const controller = new AbortController();
+    s.serve({ [obs]: hang });
+    const pending = callTool(
+      getRfcStatus,
+      { ids: '1' },
+      { context: { signal: controller.signal } },
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(s.fetched()).toContain(obs);
+    controller.abort(new Error('caller left'));
+    const out = await pending;
+    expect(out.structured.error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(out.text).toContain('caller left');
+    expect(out.structured).not.toHaveProperty('documents');
   });
 });
 

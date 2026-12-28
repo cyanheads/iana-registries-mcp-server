@@ -80,6 +80,18 @@ export function rawStringInput<T extends z.ZodType>(
   });
 }
 
+/** Keep type, length and pattern errors actionable without changing the advertised grammar. */
+export function formattedString(pattern: RegExp, hint: string, maxLength?: number) {
+  const text = z.string(hint);
+  return (maxLength === undefined ? text : text.max(maxLength, hint)).regex(pattern, hint);
+}
+
+/** All numeric checks share one recovery hint, including fractions and unsafe integers. */
+export function wholeNumber(hint: string, min: number, max?: number) {
+  const number = z.number(hint).int(hint).min(min, hint);
+  return max === undefined ? number : number.max(max, hint);
+}
+
 /** Accepts a number or its decimal spelling. Empty form fields retain the schema default. */
 export function integerInput<T extends z.ZodType<number | undefined>>(schema: T, digits = 15) {
   const numeral = `\\d{1,${digits}}`;
@@ -119,8 +131,11 @@ export function optionalSearchInput() {
 /** A requested result limit, clamped by default or validated against the cap in strict mode. */
 export function limitInput(max: number, fallback: number) {
   const { clampLimits } = getIanaConfig();
-  const limit = z.number().int().min(1);
-  const input = integerInput((clampLimits ? limit : limit.max(max)).default(fallback), 16);
+  const hint = clampLimits
+    ? `Pass a positive whole number within the safe integer range, such as ${fallback}.`
+    : `Pass a whole number from 1 to ${max}, such as ${fallback}.`;
+  const limit = wholeNumber(hint, 1, clampLimits ? undefined : max);
+  const input = integerInput(limit.default(fallback), 16);
   const advertised = clampLimits ? input.meta({ ...input.meta(), maximum: undefined }) : input;
   return advertised.describe(
     clampLimits
@@ -136,7 +151,9 @@ export function limitInput(max: number, fallback: number) {
  */
 export function offsetInput(mode?: string) {
   const matches = mode ? `${mode} matches` : 'matches';
-  return integerInput(z.number().int().min(0).default(0)).describe(
+  const hint =
+    'Pass a whole number of 0 or more, such as 25, or reuse next_offset from the previous response.';
+  return integerInput(wholeNumber(hint, 0).default(0)).describe(
     `Number of ${matches} to skip; pass the next_offset of the previous response to get the next page. Default 0.`,
   );
 }
@@ -165,7 +182,10 @@ export const ReferenceSchema = z
       .describe('Reference kind.'),
     id: z.string().describe('E.g. "RFC 9110", a draft name, a registry id, or a URL.'),
     section: z.string().optional().describe('Section, e.g. "15.5.5".'),
-    label: z.string().optional().describe('Label text, when it adds to id and section.'),
+    appendix: z.string().optional().describe('Appendix locator, e.g. "B.1".'),
+    table: z.string().optional().describe('Table locator in the cited document, e.g. "7".'),
+    page: z.string().optional().describe('Page locator in the cited document.'),
+    label: z.string().optional().describe('Label text, when it adds to the id and locators.'),
     url: z.string().optional().describe('URL of the reference.'),
   })
   .describe('A defining reference.');

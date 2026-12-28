@@ -7,7 +7,8 @@
  * not fit the call's request limit, or one that retries cut off at that limit,
  * lands in `failed[]`; and the call fails only when every id failed. The
  * series every RFC in a call belongs to comes from one shared membership read,
- * whose failure only leaves `is_also` out.
+ * whose failure only leaves `is_also` out. A complete obsolescence graph
+ * adds terminal successors when the remaining budget permits.
  * @module mcp-server/tools/definitions/get-rfc-status
  */
 
@@ -23,7 +24,7 @@ import { type CallBudget, startCallBudget } from '@/services/upstream/call-budge
 import { DATATRACKER_CALL_REQUESTS } from '@/services/upstream/upstream-client.js';
 import { classify, MAX_ID_LENGTH, type Requested, splitIds } from '../shared/document-citation.js';
 import { inline, url } from '../shared/markdown.js';
-import { integerInput, normalizedInput } from '../shared/schemas.js';
+import { integerInput, normalizedInput, wholeNumber } from '../shared/schemas.js';
 
 /** Most ids one call resolves. */
 const MAX_IDS = 10;
@@ -95,6 +96,12 @@ const RfcSchema = z
     authors: z.array(z.string()).describe('Authors as published.'),
     obsoletes: z.array(z.string()).describe('RFCs this RFC obsoletes, e.g. "RFC 7230".'),
     obsoleted_by: z.array(z.string()).describe('RFCs that obsolete this RFC.'),
+    current_successors: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Terminal RFCs reached through obsoleted_by, in numeric order. A successor may replace only part of the original. Absent without direct successors or when unavailable (see notice).',
+      ),
     updates: z.array(z.string()).describe('RFCs this RFC updates.'),
     updated_by: z.array(z.string()).describe('RFCs that update this RFC.'),
     is_also: z
@@ -334,6 +341,29 @@ function resolve(
   }
 }
 
+/** Enrich only found RFCs, after all primary requests and retries have settled. */
+async function addSuccessors(documents: RfcDocument[], budget: CallBudget, ctx: Context) {
+  const direct = new Map<string, string[]>();
+  for (const { id, rfc } of documents) if (rfc) direct.set(id, rfc.obsoleted_by);
+  if (!Array.from(direct.values()).some((edges) => edges.length)) return [];
+  let successors: Map<string, string[]> | undefined;
+  try {
+    successors = await getIetfDocService().getCurrentSuccessors(direct, budget);
+  } catch (error) {
+    ctx.signal.throwIfAborted();
+    if (!(error instanceof McpError)) throw error;
+    ctx.log.warning('Datatracker RFC successor lookup failed', { error: errorMessage(error) });
+  }
+  const unavailable: string[] = [];
+  for (const { id, rfc } of documents) {
+    if (!rfc?.obsoleted_by.length) continue;
+    const current = successors?.get(id);
+    if (current) rfc.current_successors = current;
+    else unavailable.push(id);
+  }
+  return unavailable;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -359,12 +389,13 @@ function groupText(group: z.infer<typeof GroupSchema>): string {
   return `${inline(group.acronym)} (${inline(group.name)}, ${inline(group.type)})`;
 }
 
-const documentIdDescription = `One RFC number ("RFC 9110", "9110"), draft name (also I-D.<name>), series number ("BCP 14"), RFC or draft file name, RFC DOI (bare, doi: with optional space, or HTTP(S) on doi.org or dx.doi.org), RFC Editor errata URL, or a URL listed in the tool description. Citation brackets, "RFC 9110 §15.5.5", "RFC 4452 (Section 3)", "Sections 6.2, 3.8, 7.1 of RFC 5475" and "RFC 9110, Appendix A" are accepted. Appendices and sections are ignored with a notice because only document status is returned. A URL's query and fragment are dropped before this ${MAX_ID_LENGTH}-character limit applies.`;
+const documentIdDescription = `One RFC number ("RFC 9110", "9110"), draft name (also I-D.<name>), series number ("BCP 14"), RFC or draft file name, RFC DOI (bare, doi: with optional space, or HTTP(S) on doi.org or dx.doi.org), RFC Editor errata URL, or a URL listed in the tool description. Citation brackets, "RFC 9110 §15.5.5", "RFC 4452 (Section 3)", "Sections 6.2, 3.8, 7.1 of RFC 5475" and "RFC 9110, Appendix A" are accepted. Lists can use "and", "&", ranges and §§. Appendices and sections are ignored with a notice because only document status is returned. A URL's query and fragment are dropped before this ${MAX_ID_LENGTH}-character limit applies.`;
 
 export const getRfcStatus = tool('iana_get_rfc_status', {
   title: 'Get RFC, Internet-Draft, and series status',
-  description: `Get the current status of up to ten distinct RFCs, Internet-Drafts, or BCP/STD/FYI series per page from up to 1,000 input items. Canonical aliases resolve once. When more remain, deferred_ids previews the next ten, deferred_count counts the whole remainder, and next_ids_offset continues the same original ids. Retry failed ids separately. Accepts "RFC 9110", "rfc9110", "9110", draft names with or without a revision suffix ("draft-ietf-httpbis-semantics-19"), series numbers ("BCP 14"), RFC and draft file names ("rfc9110.txt"), the URL of an RFC or draft on datatracker.ietf.org, tools.ietf.org, or ietf.org or of an RFC on rfc-editor.org, and a series URL at rfc-editor.org/info/ or datatracker.ietf.org/doc/ ("https://datatracker.ietf.org/doc/bcp14/"). RFCs return current and as-published status, stream, working group, obsoletes/obsoleted-by and updates/updated-by relations, the series they belong to, and the errata page; drafts return their state, IESG state, intended status, expiry, the document that replaced them, and the RFC they became; a series returns its member RFCs. Unknown ids return found: false. A call makes at most ${DATATRACKER_CALL_REQUESTS} Datatracker requests, retries included (an RFC or a series needs one, plus one per call for the RFCs' series; a draft three, or four with a revision suffix): each id is taken in request order if its requests still fit, and the others come back in failed with reason request_limit, to pass in another call.`,
+  description: `Get the current status of up to ten distinct RFCs, Internet-Drafts, or BCP/STD/FYI series per page from up to 1,000 input items. Canonical aliases resolve once. When more remain, deferred_ids previews the next ten, deferred_count counts the whole remainder, and next_ids_offset continues the same original ids. Retry failed ids separately. Accepts "RFC 9110", "rfc9110", "9110", draft names with or without a revision suffix ("draft-ietf-httpbis-semantics-19"), series numbers ("BCP 14"), RFC and draft file names ("rfc9110.txt"), the URL of an RFC or draft on datatracker.ietf.org, tools.ietf.org, or ietf.org or of an RFC on rfc-editor.org, and a series URL at rfc-editor.org/info/ or datatracker.ietf.org/doc/ ("https://datatracker.ietf.org/doc/bcp14/"). RFCs return current and as-published status, stream, working group, obsoletes/obsoleted-by and updates/updated-by relations, current_successors (terminal replacements, sometimes partial, from a graph cached for 24 hours when the remaining request budget permits), series membership, and the errata page; drafts return their state, IESG state, intended status, expiry, the document that replaced them, and the RFC they became; a series returns its member RFCs. Unknown ids return found: false. A call makes at most ${DATATRACKER_CALL_REQUESTS} Datatracker requests, retries included (an RFC or a series needs one, plus one per call for the RFCs' series; a draft three, or four with a revision suffix): each id is taken in request order if its requests still fit, and the others come back in failed with reason request_limit, to pass in another call.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: { id: 'ids', next_ids_offset: 'ids_offset' },
   input: z.object({
     ids: normalizedInput(
       z
@@ -387,9 +418,14 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
         ],
       },
     ).describe(
-      'Up to 1,000 normalized nonblank RFC, Internet-Draft, or series items; aliases are canonically deduplicated before selecting ten distinct ids. A comma-, semicolon-, or newline-separated string or a JSON-array string also works. In "Sections 3, 4" both numbers are sections. Use a semicolon, newline or separate array item before another bare RFC number. Resubmit the same ids with next_ids_offset as ids_offset to continue.',
+      'Up to 1,000 normalized nonblank RFC, Internet-Draft, or series items; aliases are canonically deduplicated before selecting ten distinct ids. A comma-, semicolon-, or newline-separated string or a JSON-array string also works. In "Sections 3, 4" and "§§ 3, 4" both numbers are sections. In "Section 3, 4" the second number requests RFC 4. Use a semicolon, newline or separate array item before another bare RFC number. Resubmit the same ids with next_ids_offset as ids_offset to continue.',
     ),
-    ids_offset: integerInput(z.number().int().min(0).default(0)).describe(
+    ids_offset: integerInput(
+      wholeNumber(
+        'Pass a whole number of 0 or more, such as 10, or reuse next_ids_offset from the previous response.',
+        0,
+      ).default(0),
+    ).describe(
       'Number of canonically distinct ids to skip, default 0. Pass next_ids_offset with the same original ids to continue; retry failed ids separately.',
     ),
   }),
@@ -482,7 +518,7 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
       .string()
       .optional()
       .describe(
-        "Set when selected citations carried ignored sections or appendices, ids were left unresolved at the call's Datatracker request limit, or Datatracker fields (stream and group, or series membership) were unavailable for some RFCs.",
+        "Set when selected citations carried ignored sections or appendices, ids were left unresolved at the call's Datatracker request limit, or Datatracker fields (stream and group, series membership, or current successors) were unavailable for some RFCs.",
       ),
   },
   errors: [
@@ -610,6 +646,8 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
 
     const firstFailure = outcomes.find((outcome) => 'error' in outcome);
     if (documents.length === 0 && firstFailure && 'error' in firstFailure) throw firstFailure.error;
+    const successorsUnavailable = await addSuccessors(documents, budget, ctx);
+    ctx.signal.throwIfAborted();
     const notice = [
       cut.length > 0 &&
         `${cut.join(', ')} ${cut.length === 1 ? 'was' : 'were'} not resolved within this call's limit of ${DATATRACKER_CALL_REQUESTS} Datatracker requests; call iana_get_rfc_status again with ${cut.length === 1 ? 'it' : 'them'}.`,
@@ -617,11 +655,13 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
         `Stream and working group were unavailable for ${trackingUnavailable.join(', ')}; status and relations come from the RFC Editor.`,
       seriesUnavailable.length > 0 &&
         `Series membership was unavailable for ${seriesUnavailable.join(', ')}, so is_also is left out; status and relations still answered.`,
+      successorsUnavailable.length > 0 &&
+        `Current successors were unavailable for ${successorsUnavailable.join(', ')}.`,
       ...requests.flatMap((requested) =>
         Array.from(
           requested.locators ?? [],
           (locator) =>
-            `${locator} of ${requested.id} was ignored; this tool returns document-level status.`,
+            `${locator} of ${requested.id} ${locator.startsWith('Sections ') || locator.startsWith('Appendices ') ? 'were' : 'was'} ignored; this tool returns document-level status.`,
         ),
       ),
     ].filter(Boolean);
@@ -659,6 +699,8 @@ export const getRfcStatus = tool('iana_get_rfc_status', {
           `**Obsoletes:** ${list(rfc.obsoletes)} · **Obsoleted by:** ${list(rfc.obsoleted_by)}`,
           `**Updates:** ${list(rfc.updates)} · **Updated by:** ${list(rfc.updated_by)}`,
         );
+        if (rfc.current_successors)
+          lines.push(`**Current successors:** ${list(rfc.current_successors)}`);
         if (rfc.is_also) lines.push(`**Is also:** ${list(rfc.is_also)}`);
         if (rfc.draft_name) lines.push(`**Draft:** ${inline(rfc.draft_name)}`);
         if (rfc.errata_url) lines.push(`**Errata:** ${url(rfc.errata_url)}`);
