@@ -6,7 +6,7 @@
  * beside the as-written multi-token hex forms, the counted holder hints on a
  * miss and on a hit that skipped rows without a key cell, the exact-first
  * `contains` ranking, the root's `registry_notes` and the nested tables a table
- * lists, the filters a listing does not apply, the filter-fingerprinted cursor
+ * lists, discovery across tables, the filter-fingerprinted cursor
  * (a pre-ranking `contains` cursor included), `offset` and the absolute
  * `Record N` heading, `cursor_mismatch`, and the cursor's integer and
  * date checks, whole values and lists beyond former output boundaries,
@@ -1505,7 +1505,7 @@ describe('iana_get_registry_records: cursor', () => {
     expect(errorOf(out)).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
       message:
-        'This cursor was minted for a different registry, subregistry, value, field, or contains.',
+        'This cursor was minted for a different registry, subregistry, value, field, contains, or changed_since.',
       data: {
         reason: 'cursor_mismatch',
         recovery: {
@@ -2561,36 +2561,39 @@ describe('iana_get_registry_records: contains ranking', () => {
 });
 
 describe('iana_get_registry_records: filters on a listing', () => {
-  it('says value was not applied when no sub-registry is chosen', async () => {
+  it('keeps a fragment selected even when the match is three levels deep elsewhere', async () => {
+    boot();
+    const result = await call({
+      registry: 'https://www.iana.org/assignments/example-parameters#alpha',
+      value: '11',
+    });
+    expect(result.structured).toMatchObject({
+      subregistry_id: 'alpha',
+      records: [],
+      subregistries: [{ id: 'alpha-deep' }],
+    });
+    expect(result.text).toContain('No record in alpha');
+  });
+
+  it('selects a single table by its key or an intersection of filters', async () => {
     boot('suites-registry', SUITES_XML);
     const out = await call({ registry: 'suites-registry', value: '0x13,0x01' });
     expect(out.structured).toMatchObject({
-      records: [],
-      subregistries: [
-        { id: 'suites', title: 'suites title', record_count: 4 },
-        { id: 'other', title: 'other title', record_count: 1 },
-      ],
-      notice:
-        'This registry has 2 sub-registries; call again with subregistry set to one of the listed ids. value was not applied; filters apply only to the records of one sub-registry.',
+      records: [{ value: '0x13,0x01' }],
+      subregistry_id: 'suites',
     });
-    expect(out.text).toContain('value was not applied');
-  });
-
-  it('names every filter given', async () => {
+    expect(out.text).toContain('Only suites matched');
     boot();
-    const two = await call({ registry: 'example-parameters', value: '1', contains: 'alpha' });
-    expect(two.structured.notice).toContain(
-      'value and contains were not applied; filters apply only to the records of one sub-registry.',
-    );
-    const three = await call({
-      registry: 'example-parameters',
-      value: '1',
-      contains: 'alpha',
-      field: 'name',
-    });
-    expect(three.structured.notice).toContain('value, contains, and field were not applied;');
-    const fieldOnly = await call({ registry: 'example-parameters', field: 'name' });
-    expect(fieldOnly.structured.notice).toContain('field was not applied;');
+    const registry = 'example-parameters';
+    expect((await call({ registry, value: '11' })).structured.subregistry_id).toBe('alpha-deeper');
+    const two = await call({ registry, value: '1', contains: 'alpha' });
+    expect(two.structured.subregistry_id).toBe('alpha');
+    const three = await call({ registry, value: '1', contains: 'alpha', field: 'name' });
+    expect(three.structured.subregistries).toMatchObject([{ id: 'alpha', match_count: 0 }]);
+    expect(three.text).toContain('Column value (1 row)');
+    const fieldOnly = await call({ registry, field: 'name' });
+    expect(fieldOnly.structured.notice).toContain('field applies only with value; it was ignored.');
+    expect(fieldOnly.structured.subregistries).toHaveLength(4);
   });
 });
 

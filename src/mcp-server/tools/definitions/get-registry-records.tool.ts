@@ -1,7 +1,7 @@
 /**
  * @fileoverview `iana_get_registry_records` — read and filter records from any
  * IANA XML registry by id. Reads a known id without the protocol index (the
- * index is consulted only to fix a mis-cased id after a 404), keys every row by
+ * index helps fix casing and suggest parent registries on a miss), keys every row by
  * its table's key column, matches `value` against that column or the one
  * `field` names (signed ranges and scalar hex by number, byte sequences by
  * their width), names the other columns holding a value its key match left out,
@@ -42,8 +42,10 @@ import {
   referenceLines,
   sourceLines,
 } from '../shared/markdown.js';
-import { type Holder, matchRegistryRecords } from '../shared/registry-record-match.js';
+import type { Holder } from '../shared/registry-record-match.js';
+import { selectRegistryRecords } from '../shared/registry-table-selection.js';
 import {
+  formattedString,
   limitInput,
   optionalSearchInput,
   ReferenceSchema,
@@ -130,20 +132,11 @@ function nestedIn(model: XmlRegistry, table: RegistryTable): RegistryTable[] {
   return model.subregistries.filter((candidate) => candidate.parentId === parentId);
 }
 
-/** Every table as named in a listing. */
-const listTables = (tables: readonly RegistryTable[]) =>
-  tables.map((candidate) => ({
-    id: candidate.id,
-    title: candidate.title,
-    record_count: candidate.records.length,
-  }));
-
-/** The table's key column: `value`, else `number`, else the first column. */
-function keyColumn(table: RegistryTable): string | undefined {
-  if (table.columns.includes('value')) return 'value';
-  if (table.columns.includes('number')) return 'number';
-  return table.columns[0];
-}
+const tableInfo = (table: RegistryTable) => ({
+  id: table.id,
+  title: table.title,
+  record_count: table.records.length,
+});
 
 const squash = (text: string) => text.replace(/\s+/g, '').toLowerCase();
 
@@ -222,6 +215,22 @@ function filterKey(parts: readonly string[]): string {
 /** A table with no records that points at a file published outside the XML. */
 const fileOnly = (table: RegistryTable) => table.records.length === 0 && table.files.length > 0;
 
+/** These file-only bootstrap registries have corresponding lookups in the server. */
+function rdapRecovery(id: string) {
+  switch (id) {
+    case 'rdap-asn':
+      return 'Call iana_get_registry_records with registry "as-numbers", subregistry "as-numbers-1" (16-bit) or "as-numbers-2" (32-bit), and the AS number as value. Check the rdap column.';
+    case 'rdap-ipv4':
+    case 'rdap-ipv6':
+      return `Call iana_get_registry_records with registry "${id === 'rdap-ipv4' ? 'ipv4-address-space' : 'ipv6-unicast-address-assignments'}" and the address as value. Check the rdap column.`;
+    case 'rdap-object-tags':
+      return 'Call iana_get_registry_records with registry "rdap-provider-object-tags" and the tag as value. Check the url column.';
+    case 'rdap-dns':
+      return 'Call iana_lookup_tld with the top-level domain as domain to read the recorded RDAP URLs. For RDAP client bootstrapping use the linked bootstrap file.';
+  }
+  return;
+}
+
 /** How a file-only table is published, by its first file's type. */
 function publishedAs(table: RegistryTable): string {
   const type = table.files[0]?.type;
@@ -290,23 +299,37 @@ const MAX_RESULTS = 1_400;
 export const getRegistryRecords = tool('iana_get_registry_records', {
   title: 'Read IANA registry records',
   description:
-    'Read records from any IANA XML registry by id, e.g. registry "tls-parameters" with subregistry "tls-parameters-4" (TLS Cipher Suites), "protocol-numbers", "http-methods", or "cbor-tags"; an iana.org/assignments URL also works. Filter with `value` on the key column or the column `field` names: signed decimal points match exact cells, inclusive ranges and strict open bounds; scalar 0x points also compare with decimal cells and established bare-hex columns. Two-byte 0x points match byte-pair ranges and wildcards with their width preserved. Address fields compare IPv4 and IPv6 points and prefixes with covering blocks, narrowest first. An implicit range-only key match yields a miss and a field pointer when another column holds the value exactly. Filter with `contains` for words in any field; records with an equal field come first. When a registry has several sub-registries and none is given, the response lists them instead of records; a table that nests tables lists them too. Field names are the registry\'s XML element names (e.g. "rec" is the Recommended column). Large registries page through `cursor`. Find ids with iana_search_registries.',
+    'Read records from any IANA XML registry by id, e.g. registry "tls-parameters" with subregistry "tls-parameters-4" (TLS Cipher Suites), "protocol-numbers", "http-methods", or "cbor-tags"; an iana.org/assignments URL also works. Filter with `value` on the key column or the column `field` names: signed decimal points match exact cells, inclusive ranges and strict open bounds; scalar 0x points also compare with decimal cells and established bare-hex columns. Two-byte 0x points match byte-pair ranges and wildcards with their width preserved. Address fields compare IPv4 and IPv6 points and prefixes with covering blocks, narrowest first. An implicit range-only key match yields a miss and a field pointer when another column holds the value exactly. Filter with `contains` for words in any field; records with an equal field come first. Filter IANA date stamps with changed_since. With no table selected, filters search across tables. A single unambiguous match returns records, otherwise choose a subregistry from the listing. Field names are the registry\'s XML element names (e.g. "rec" is the Recommended column). Large registries page through `cursor`. Find ids with iana_search_registries.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  inputAliases: {
+    registry_id: 'registry',
+    subregistry_id: 'subregistry',
+    next_cursor: 'cursor',
+    keyword: 'contains',
+    query: 'contains',
+  },
   input: z.object({
     registry: trimmedStringInput(
-      z.string().max(200).regex(REGISTRY_INPUT),
+      formattedString(
+        REGISTRY_INPUT,
+        'Pass a registry id such as "tls-parameters" or its iana.org/assignments URL. Find ids with iana_search_registries.',
+        200,
+      ),
       new RegExp(String.raw`^\s*(?=\S{1,200}\s*$)${REGISTRY_INPUT.source.slice(1, -1)}\s*$`),
     ).describe(
       'Registry id, e.g. "tls-parameters", or its https://www.iana.org/assignments/<id> URL (a #fragment selects the sub-registry when subregistry is unset).',
     ),
     subregistry: rawStringInput(
-      z.string().regex(SUBREGISTRY_INPUT).optional(),
+      formattedString(
+        SUBREGISTRY_INPUT,
+        'Pass a sub-registry id such as "tls-parameters-4". Omit it and the filters to list ids in a multi-table registry.',
+      ).optional(),
       new RegExp(String.raw`^\s*(?:${SUBREGISTRY_INPUT.source.slice(1, -1)}\s*)?$`),
     ).describe(
-      'Sub-registry id, case-insensitive, e.g. "tls-parameters-4". Omit to read the only sub-registry, or to list them when there are several.',
+      'Sub-registry id, case-insensitive, e.g. "tls-parameters-4". Omit to search all populated tables with the supplied filters, or to list tables when several hold records and no filters are given.',
     ),
     value: optionalFilter(100).describe(
-      'Match the key column named by value_field (value, else number, else first column), or field when set; case and whitespace are ignored. Signed decimal points compare without precision loss with exact integers, inclusive a-b or a to b ranges, and strict less than / greater than bounds. Decimal input never gains hexadecimal meaning. One 0x token also compares numerically with decimal cells and ranges; bare hex is recognized only in ieee-802-numbers-1/type_hex and ppp-numbers-2/value. Hex byte forms keep their written width: 0x1301, {0x13,0x01}, and 0x13 0x01 find 0x13,0x01; 0x0013 finds 0x00,0x13 but 0x13 does not. Two-byte points also match 0xHH,0xLL-MM, 0xHH,* and 0xAA-BB,* rows. Scalar hex ranges such as 0x11-0xff and literal range equality remain supported. In address, addr, and prefix columns, an IPv4 or IPv6 point or whole prefix can match a containing block. Repeated XML field elements can match individually. An implicit range-only match with an exact alternate-column hit returns a miss naming field; explicit field selection is authoritative.',
+      'Match the key column named by value_field (value, else number, else first column), or field when set; case and whitespace are ignored. Signed decimal points compare without precision loss with exact integers, inclusive a-b or a to b ranges, and strict less than / greater than bounds. In IDNA and PRECIS codepoint columns, use U+00B7, 0x00B7 or 4–6 bare hex digits for a Unicode point or its covering range. Elsewhere, bare digits remain decimal. A scalar 0x point also compares with decimal cells and ranges, and with designated bare-hex columns in IEEE, PPP, SOCKS, Ethernet, X.25 and SigComp tables. Hex byte forms keep their written width: 0x1301, {0x13,0x01}, and 0x13 0x01 find 0x13,0x01; 0x0013 finds 0x00,0x13 but 0x13 does not. Two-byte points also match 0xHH,0xLL-MM, 0xHH,* and 0xAA-BB,* rows. Scalar hex ranges such as 0x11-0xff and literal range equality remain supported. In address, addr, and prefix columns, an IPv4 or IPv6 point or whole prefix can match a containing block. Repeated XML field elements can match individually. An implicit range-only match with an exact alternate-column hit returns a miss naming field; explicit field selection is authoritative.',
     ),
     field: optionalFilter(100).describe(
       'Column for value to match instead of the key column, case-insensitive, one of the names in columns: e.g. "type" for a DNS RR type mnemonic, or "name" for every row of a service name. Ignored without value.',
@@ -314,9 +337,18 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     contains: optionalSearchInput().describe(
       'Words matched as whole tokens against every field and reference id, e.g. "chacha20". Outside address lookups, records with a field equal to the words come first.',
     ),
+    changed_since: rawStringInput(
+      formattedString(
+        z.regexes.date,
+        'Use a valid calendar date in YYYY-MM-DD form. For example, 2026-01-01.',
+      ).optional(),
+      new RegExp(String.raw`^\s*(?:${z.regexes.date.source.slice(1, -1)}\s*)?$`),
+    ).describe(
+      'Keep records dated on or after YYYY-MM-DD. Use the first valid updated, registered, date or registration_date stamp. Month-only stamps count from the first day. Undated records are excluded. IANA stamps can miss changes and removed records are absent.',
+    ),
     limit: limitInput(MAX_RESULTS, 25),
     cursor: optionalFilter(1_000).describe(
-      'next_cursor from the previous page; reuse it only with the same registry, subregistry, value, field, and contains.',
+      'next_cursor from the previous page; reuse it only with the same registry, subregistry, value, field, contains and changed_since.',
     ),
   }),
   output: z.object({
@@ -405,12 +437,18 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
             id: z.string().describe('Pass as subregistry.'),
             title: z.string().describe('Sub-registry title.'),
             record_count: z.number().describe('Records it holds.'),
+            match_count: z
+              .number()
+              .optional()
+              .describe(
+                'Direct matches before pagination in a filtered listing. Zero indicates an alternate-column hit.',
+              ),
           })
           .describe('One sub-registry.'),
       )
       .optional()
       .describe(
-        'Tables to read next: every sub-registry when one must be chosen (records is then empty), or the tables nested directly in the table read, on its first page.',
+        'Tables to read next: matching tables and alternate-column hits, all tables on a miss or unfiltered listing, or the tables nested directly in the table read, on its first page.',
       ),
     offset: z
       .number()
@@ -427,7 +465,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     {
       reason: 'unknown_registry',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The registry XML returns 404 and no case-insensitive index match exists, or the index is unavailable.',
+      when: 'The registry XML returns 404 after any case retry. An indexed sub-registry id can be retried with its parent.',
       recovery:
         'Check the registry id spelling, or call iana_search_registries with a keyword to find the registry id.',
       severity: 'notice',
@@ -443,7 +481,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     {
       reason: 'unknown_field',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The field, given with value, is not a column of the table read.',
+      when: 'The field, given with value, is absent from every table searched.',
       recovery:
         'Call iana_get_registry_records again with field set to one of the columns listed in this error, or without field.',
       severity: 'notice',
@@ -453,7 +491,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'The registry, or the sub-registry read, holds no XML records and points at a file published separately, such as plain text or a MIB module.',
       recovery:
-        'This registry is published outside its XML. For language subtags call iana_lookup_language_tag, for language tag extensions call it with an extension-bearing tag such as en-u-ca-gregory, and for enterprise numbers call iana_lookup_pen. Otherwise read the named file or call iana_search_registries for a related XML registry.',
+        'This registry is published outside its XML. For language subtags call iana_lookup_language_tag, for language tag extensions call it with an extension-bearing tag such as en-u-ca-gregory, and for enterprise numbers call iana_lookup_pen. For RDAP bootstrap files follow the suggested registry or domain lookup. Otherwise read the named file or call iana_search_registries for a related XML registry.',
       severity: 'notice',
     },
     {
@@ -467,7 +505,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     {
       reason: 'cursor_mismatch',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The cursor was minted for a different registry, subregistry, value, field, or contains.',
+      when: 'The cursor was minted for a different registry, subregistry, value, field, contains, or changed_since.',
       recovery:
         'Call iana_get_registry_records again without cursor, or reuse a next_cursor only with the filters that produced it.',
       severity: 'notice',
@@ -526,8 +564,20 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     const budget = startCallBudget(ctx);
     const loaded = await readRegistry(target.id, budget, ctx);
     if (!loaded) {
+      // The 404 retry already consulted the index. Never fetch it again for guidance.
+      const wanted = target.id.toLowerCase();
+      const parents = getRegistryStore()
+        .cachedIndex()
+        ?.entries.flatMap(({ registryId, subregistryId }) =>
+          subregistryId?.toLowerCase() === wanted
+            ? [`registry "${inline(registryId)}" and subregistry "${inline(subregistryId)}"`]
+            : [],
+        );
       throw ctx.fail('unknown_registry', `No IANA XML registry has the id "${target.id}".`, {
         registry: target.id,
+        ...(parents?.length
+          ? { recovery: { hint: `Call iana_get_registry_records with ${parents.join(' or ')}.` } }
+          : {}),
       });
     }
     const { model, source } = loaded;
@@ -536,11 +586,12 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     const tables = tablesOf(model);
     const selectable = tables.filter((table) => table !== model.root || table.records.length > 0);
     const requestedSub = input.subregistry ?? target.fragment ?? tableNamedBy(model, target.id);
-    let table: RegistryTable | undefined;
+    const withRecords = tables.filter((candidate) => candidate.records.length > 0);
+    let selected: RegistryTable | undefined;
     if (requestedSub !== undefined) {
       const wanted = requestedSub.toLowerCase();
-      table = tables.find((candidate) => candidate.id.toLowerCase() === wanted);
-      if (!table) {
+      selected = tables.find((candidate) => candidate.id.toLowerCase() === wanted);
+      if (!selected) {
         const ids = selectable.map((candidate) => candidate.id);
         throw ctx.fail(
           'unknown_subregistry',
@@ -559,101 +610,114 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
         );
       }
     } else {
-      const withRecords = tables.filter((candidate) => candidate.records.length > 0);
       const withFiles = tables.filter(fileOnly);
-      if (withRecords.length === 1) table = withRecords[0];
-      else if (model.subregistries.length === 0) table = model.root;
-      else if (model.recordCount === 0 && withFiles.length === 1) table = withFiles[0];
+      if (withRecords.length === 1) selected = withRecords[0];
+      else if (model.subregistries.length === 0) selected = model.root;
+      else if (model.recordCount === 0 && withFiles.length === 1) selected = withFiles[0];
     }
-    const isRoot = table === model.root;
 
-    if (table && fileOnly(table)) {
-      const tableId = table.id;
-      const urls = table.files.map((file) => file.url);
+    if (selected && fileOnly(selected)) {
+      const tableId = selected.id;
+      const urls = selected.files.map((file) => file.url);
       throw ctx.fail(
         'non_xml_registry',
-        `${inline(tableId)} is published ${publishedAs(table)} (${named(urls)}); its XML file holds no records.`,
+        `${inline(tableId)} is published ${publishedAs(selected)} (${named(urls)}); its XML file holds no records.`,
         {
           registry: registryId,
-          ...(isRoot ? {} : { subregistry: tableId }),
+          ...(selected === model.root ? {} : { subregistry: tableId }),
           file: urls[0],
           recovery: {
-            hint: `Read ${urls.map(inline).join(', ')} directly, or call iana_search_registries for a related XML registry.`,
+            hint:
+              rdapRecovery(selected.id) ??
+              `Read ${urls.map(inline).join(', ')} directly, or call iana_search_registries for a related XML registry.`,
           },
         },
       );
     }
 
-    let field: string | undefined;
-    if (
-      table &&
-      input.value !== undefined &&
-      input.field !== undefined &&
-      table.records.length > 0
-    ) {
-      const wanted = input.field.toLowerCase();
-      field = table.columns.find((column) => column.toLowerCase() === wanted);
-      if (field === undefined) {
-        const tableId = table.id;
-        const columns = table.columns;
-        throw ctx.fail(
-          'unknown_field',
-          `"${inline(echo(input.field))}" is not a column of ${inline(tableId)}.`,
-          {
-            registry: registryId,
-            ...(isRoot ? {} : { subregistry: tableId }),
-            field: input.field,
-            columns,
-            recovery: {
-              hint:
-                columns.length > 0
-                  ? `Call iana_get_registry_records again with field set to one of: ${named(columns)}.`
-                  : `${inline(tableId)} has no columns; call iana_get_registry_records again without field.`,
-            },
+    const offset = cursor?.offset ?? 0;
+    const firstPage = offset === 0;
+    const { discover, page, hits, undated, unknownField } = selectRegistryRecords(
+      registryId,
+      selected,
+      withRecords,
+      input,
+      firstPage,
+    );
+    if (unknownField !== undefined) {
+      const columns = selected?.columns ?? [
+        ...new Set(withRecords.flatMap((candidate) => candidate.columns)),
+      ];
+      const tableId = selected?.id ?? registryId;
+      throw ctx.fail(
+        'unknown_field',
+        `"${inline(echo(unknownField))}" is not a column of ${inline(tableId)}.`,
+        {
+          registry: registryId,
+          ...(selected && selected !== model.root ? { subregistry: tableId } : {}),
+          field: unknownField,
+          columns,
+          recovery: {
+            hint:
+              columns.length > 0
+                ? `Call iana_get_registry_records again with field set to one of: ${named(columns)}.`
+                : `${inline(tableId)} has no columns; call iana_get_registry_records again without field.`,
           },
-        );
-      }
+        },
+      );
     }
 
-    /** `exact-first` marks the ranked `contains` order, so a cursor minted before that ranking fails `cursor_mismatch`. */
+    /** Keep pre-cutoff cursor keys unchanged. Resolve discovery before checking the table binding. */
     const filters = [
       model.id,
-      table?.id ?? '',
+      page?.table.id ?? '',
       squash(input.value ?? ''),
       input.contains ?? '',
       ...(input.contains === undefined ? [] : ['exact-first']),
-      ...(field === undefined ? [] : [field.toLowerCase()]),
+      ...(page?.field === undefined ? [] : [page.field.toLowerCase()]),
+      ...(input.changed_since === undefined ? [] : ['changed_since', input.changed_since]),
     ];
     const key = filterKey(filters);
-    if (cursor && cursor.q !== key) {
+    if (cursor && (!page || cursor.q !== key)) {
       throw ctx.fail(
         'cursor_mismatch',
-        'This cursor was minted for a different registry, subregistry, value, field, or contains.',
+        'This cursor was minted for a different registry, subregistry, value, field, contains, or changed_since.',
         { registry: registryId },
       );
     }
-    const offset = cursor?.offset ?? 0;
-    const firstPage = offset === 0;
     const header = {
       registry_id: registryId,
       registry_title: model.title,
     };
+    const ignoredField =
+      input.field !== undefined &&
+      input.value === undefined &&
+      'field applies only with value; it was ignored.';
+    const dateNotice =
+      input.changed_since !== undefined &&
+      `IANA stamps can miss changes and removed records are absent. Excluded ${undated} undated ${undated === 1 ? 'record' : 'records'} across the tables searched.`;
 
-    if (!table) {
-      const unapplied = [
-        input.value !== undefined && 'value',
-        input.contains !== undefined && 'contains',
-        input.field !== undefined && 'field',
-      ].filter((name): name is string => typeof name === 'string');
+    if (!page) {
+      const omitted = selectable.length - hits.length;
+      const guidance = hits.length
+        ? `${omitted} ${omitted === 1 ? 'table' : 'tables'} omitted. Call again with subregistry set to one of the listed ids.`
+        : `This registry has ${selectable.length} sub-registries; call again with subregistry set to one of the listed ids.`;
       disclose({
         total: 0,
         shown: 0,
         cap: input.limit,
         more: false,
         fragments: [
-          `This registry has ${selectable.length} sub-registries; call again with subregistry set to one of the listed ids.`,
-          unapplied.length > 0 &&
-            `${listWords(unapplied)} ${unapplied.length === 1 ? 'was' : 'were'} not applied; filters apply only to the records of one sub-registry.`,
+          discover && !hits.length && 'No record in the searched tables matched the filters.',
+          guidance,
+          ...hits.map(
+            (hit) =>
+              input.value !== undefined &&
+              hit.holders.length > 0 &&
+              `${inline(hit.table.id)}: ${holdersHint(hit.holders, input.value)}`,
+          ),
+          ignoredField,
+          dateNotice,
         ],
       });
       return {
@@ -665,23 +729,25 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
         notes: firstPage ? model.root.notes : [],
         columns: [],
         records: [],
-        subregistries: listTables(selectable),
+        subregistries: hits.length
+          ? hits.map((hit) => ({ ...tableInfo(hit.table), match_count: hit.matches.length }))
+          : selectable.map(tableInfo),
         source,
       };
     }
 
-    const valueField = keyColumn(table);
-    const column = field ?? valueField;
-    const { matches, holders, keylessHolders, tokenHolders, addressLookup } = matchRegistryRecords(
+    const {
       table,
-      registryId,
-      column,
-      field !== undefined,
-      input.value,
-      input.contains,
-      firstPage,
-    );
-
+      key: valueField,
+      field,
+      matches,
+      holders,
+      keylessHolders,
+      tokenHolders,
+      addressLookup,
+    } = page;
+    const isRoot = table === model.root;
+    const column = field ?? valueField;
     const records: RecordOutput[] = matches
       .slice(offset, offset + input.limit)
       .map((record) => toRecordOutput(record, valueField));
@@ -705,11 +771,14 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
             ? `has a covering block for "${echo(input.value)}" in ${columnName}`
             : `has ${columnName} "${echo(input.value)}"`),
         input.contains !== undefined && `contains "${echo(input.contains)}"`,
+        input.changed_since !== undefined && `is dated on or after ${input.changed_since}`,
       ].filter((phrase): phrase is string => typeof phrase === 'string'),
     );
     const missHint =
       input.value === undefined
-        ? 'Try fewer or different words.'
+        ? input.changed_since === undefined
+          ? 'Try fewer or different words.'
+          : 'Try an earlier date or drop changed_since.'
         : holders.length > 0
           ? holdersHint(holders, input.value)
           : tokenHolders.length > 0
@@ -764,9 +833,9 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
           `No record in ${inline(tableId)} ${missed}. ${missHint}`,
         keylessNotice,
         variableScopeNotice,
-        input.field !== undefined &&
-          input.value === undefined &&
-          'field applies only with value; it was ignored.',
+        discover && `Only ${inline(tableId)} matched the filters.`,
+        ignoredField,
+        dateNotice,
         matches.length > 0 &&
           offset >= matches.length &&
           `The cursor's offset ${offset} is past the ${matches.length} matching records; call again without cursor to start over.`,
@@ -790,7 +859,7 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
       columns: table.columns,
       ...(valueField === undefined ? {} : { value_field: valueField }),
       records,
-      ...(nested.length > 0 ? { subregistries: listTables(nested) } : {}),
+      ...(nested.length > 0 ? { subregistries: nested.map(tableInfo) } : {}),
       ...(firstPage ? {} : { offset }),
       ...(nextCursor ? { next_cursor: nextCursor } : {}),
       source,
@@ -851,7 +920,12 @@ export const getRegistryRecords = tool('iana_get_registry_records', {
     if (result.subregistries) {
       lines.push('', `**Sub-registries (${result.subregistries.length}):**`);
       for (const sub of result.subregistries) {
-        lines.push(`- ${inline(sub.id)}${titled(sub.title)} (${sub.record_count} records)`);
+        const count = sub.match_count;
+        const matched =
+          count === undefined ? '' : `, ${count} ${count === 1 ? 'match' : 'matches'}`;
+        lines.push(
+          `- ${inline(sub.id)}${titled(sub.title)} (${sub.record_count} records${matched})`,
+        );
       }
     }
     if (result.columns.length > 0) {
