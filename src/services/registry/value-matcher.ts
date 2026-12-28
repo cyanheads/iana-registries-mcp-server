@@ -49,22 +49,24 @@ function hexForm(text: string): { digits: string; single: boolean } | undefined 
 /** Builds one query matcher; bare hexadecimal interpretation requires an established column context. */
 export function valueMatcher(
   value: string,
-  bareHex = false,
+  notation: 'decimal' | 'bare-hex' | 'unicode' = 'decimal',
   ranges = true,
 ): (cell: string | undefined) => boolean {
   const wanted = squash(value);
   const hex = hexForm(value);
-  const scalarHex = hex?.single ? hex.digits : undefined;
-  const decimal = INTEGER.test(wanted)
-    ? wanted
-    : scalarHex === undefined || bareHex
-      ? undefined
-      : BigInt(`0x${scalarHex}`).toString();
+  let scalarHex = hex?.single ? hex.digits : undefined;
+  let decimal: string | undefined;
+  if (notation === 'unicode') {
+    const point = wanted.startsWith('u+') ? wanted.slice(2) : wanted;
+    if (point.length >= 4 && point.length <= 6 && BARE_HEX.test(point)) scalarHex = point;
+  } else if (INTEGER.test(wanted)) decimal = wanted;
+  else if (scalarHex !== undefined && notation === 'decimal')
+    decimal = BigInt(`0x${scalarHex}`).toString();
   return (cell) => {
     if (cell === undefined) return false;
     const key = squash(cell);
     if (key === wanted) return true;
-    if (bareHex && scalarHex !== undefined) {
+    if (notation !== 'decimal' && scalarHex !== undefined) {
       if (BARE_HEX.test(key)) return unsignedCompare(key, scalarHex) === 0;
       const range = ranges ? BARE_HEX_RANGE.exec(key) : null;
       if (range?.[1] !== undefined && range[2] !== undefined) {

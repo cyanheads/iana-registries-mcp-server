@@ -175,24 +175,41 @@ function citationOf(piece: TextPiece | undefined): Citation | undefined {
   return piece && typeof piece === 'object' && 'citation' in piece ? piece.citation : undefined;
 }
 
-function renderCitation({ ref, label, style }: Citation, sections: string[]): string {
-  if (label || sections.length === 0) return label || ref.id;
-  const list = sections.join(', ');
-  if (style === 'bare') return list;
-  const locator = `${sections.length === 1 ? 'Section' : 'Sections'} ${list}`;
+function renderCitation(
+  { ref, label, style }: Citation,
+  sections: string[],
+  display: boolean,
+): string {
+  if (label) return label;
+  const locators: string[] = [];
+  if (sections.length) {
+    const list = sections.join(', ');
+    locators.push(
+      style === 'bare' ? list : `${sections.length === 1 ? 'Section' : 'Sections'} ${list}`,
+    );
+  }
+  if (display) {
+    if (ref.appendix) locators.push(`Appendix ${ref.appendix}`);
+    if (ref.table) locators.push(`Table ${ref.table}`);
+    if (ref.page) locators.push(`Page ${ref.page}`);
+  }
+  if (!locators.length) return ref.id;
+  const locator = locators.join(', ');
+  if (style === 'bare') return locator;
   if (style === 'of') return `${locator} of ${ref.id}`;
   if (style === 'parens') return `${ref.id} (${locator})`;
   return `${ref.id}, ${locator}`;
 }
 
-/** Earlier exact cells had bare notes, then brackets, then RFC sections but fused adjacent ids. */
-const PRIOR_MODES = ['legacy', 'bracketed', 'sectioned'] as const;
+/** Historical cell spellings, including separated citations before non-section locators. */
+const PRIOR_MODES = ['legacy', 'bracketed', 'sectioned', 'separated'] as const;
 
 function renderPieces(
   pieces: readonly TextPiece[],
   mode: 'display' | (typeof PRIOR_MODES)[number] = 'display',
 ): string {
   const blocks: string[] = [];
+  const separated = mode === 'display' || mode === 'separated';
   let prose: string[] = [];
   const flush = () => {
     const text = cleanText(prose.join(''));
@@ -210,13 +227,16 @@ function renderPieces(
       const previous = citationOf(pieces[index - 1])?.ref;
       const sectionPair =
         previous?.type === 'rfc' && ref.type === 'rfc' && (previous.section || ref.section);
-      if ((mode === 'display' && previous) || (mode === 'sectioned' && sectionPair))
-        prose.push(', ');
-      if (mode === 'display' && ref.type === 'rfc-errata' && !label && ref.url) {
+      if ((separated && previous) || (mode === 'sectioned' && sectionPair)) prose.push(', ');
+      if (separated && ref.type === 'rfc-errata' && !label && ref.url) {
         prose.push(`RFC Errata ${ref.id}`);
         continue;
       }
-      if (ref.type !== 'rfc' || mode === 'legacy' || mode === 'bracketed') {
+      if (
+        mode === 'legacy' ||
+        mode === 'bracketed' ||
+        (ref.type !== 'rfc' && (mode !== 'display' || ref.type !== 'draft'))
+      ) {
         prose.push(inlineXref(ref, label));
         continue;
       }
@@ -228,10 +248,11 @@ function renderPieces(
           if (typeof next === 'string' && !next.trim()) continue;
           const bare = citationOf(next);
           if (
-            bare?.ref.type !== 'rfc' ||
+            bare?.ref.type !== ref.type ||
             bare.ref.id !== ref.id ||
             bare.style !== 'bare' ||
             !bare.ref.section ||
+            (mode === 'display' && (bare.ref.table || bare.ref.page || bare.ref.appendix)) ||
             bare.label
           )
             break;
@@ -239,7 +260,7 @@ function renderPieces(
           index = following;
         }
       }
-      prose.push(renderCitation(part.citation, sections));
+      prose.push(renderCitation(part.citation, sections, mode === 'display'));
     } else {
       flush();
       if (part && 'literal' in part && part.literal) blocks.push(part.literal);
@@ -276,7 +297,10 @@ function recordField(nodes: readonly XNode[], context: TextContext): string | Ma
   const bare: string[] = [];
   if (lastText < lastAnchor) {
     const body = pieces.slice(0, lastText + 1);
-    bare.push(renderPieces(body, 'bracketed'), renderPieces(body, 'sectioned'), renderPieces(body));
+    for (const mode of PRIOR_MODES) {
+      if (mode !== 'legacy') bare.push(renderPieces(body, mode));
+    }
+    bare.push(renderPieces(body));
   }
   return { display, prior, bare };
 }
@@ -367,6 +391,12 @@ export function parseReference(
 
   const section = attrs.section?.trim() || SECTION_IN_LABEL.exec(label)?.[1];
   if (section) ref.section = scrubEmails(section);
+  if (ref.type === 'rfc' || ref.type === 'draft') {
+    for (const key of ['appendix', 'table', 'page'] as const) {
+      const value = attrs[key]?.trim();
+      if (value) ref[key] = scrubEmails(value);
+    }
+  }
   if (label && label !== ref.id && labelAddsMore(label, [ref.id, data, 'section', section]))
     ref.label = scrubEmails(label);
   return ref;
@@ -412,7 +442,8 @@ function parseRange(node: XNode): RegistrationRange | undefined {
 /** A label is prose, not part of the target. Direct references win even when they follow the field. */
 function distinctFieldReferences(direct: Reference[], nested: Reference[]): Reference[] {
   if (!nested.length) return nested;
-  const key = ({ type, id, section, url }: Reference) => JSON.stringify([type, id, section, url]);
+  const key = ({ type, id, section, appendix, table, page, url }: Reference) =>
+    JSON.stringify([type, id, section, appendix, table, page, url]);
   const seen = new Set(direct.map(key));
   return nested.filter((ref) => {
     const target = key(ref);

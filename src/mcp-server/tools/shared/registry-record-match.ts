@@ -24,9 +24,36 @@ const retrySearch = searchWords();
 const ownColumn = <T>(columns: Record<string, T> | undefined, name: string | undefined) =>
   columns && name !== undefined && Object.hasOwn(columns, name) ? columns[name] : undefined;
 
-const isBareHexColumn = (tableId: string, column: string | undefined) =>
-  (tableId === 'ieee-802-numbers-1' && column === 'type_hex') ||
-  (tableId === 'ppp-numbers-2' && column === 'value');
+const bareHexColumns = new Map([
+  ['ieee-802-numbers-1', 'type_hex'],
+  ['ieee-802-numbers-2', 'value'],
+  ['ppp-numbers-2', 'value'],
+  ['ppp-numbers-20', 'value'],
+  ['ppp-numbers-23', 'value'],
+  ['ppp-numbers-26', 'value'],
+  ['ppp-numbers-29', 'value'],
+  ['ppp-numbers-30', 'value'],
+  ['socks-methods-1', 'hex'],
+  ['x25-type-numbers-1', 'cud'],
+  ['ethernet-numbers-6', 'hex'],
+  ['sigcomp-namespace-1', 'hex'],
+]);
+
+function columnNotation(registry: string, table: string, column: string | undefined) {
+  if (column === 'codepoint') {
+    if (registry.startsWith('precis-tables-') && table === registry) return 'unicode';
+    // The first two IDNA editions include the Unicode version in both child IDs.
+    if (
+      registry.startsWith('idna-tables-') &&
+      (table === 'idna-tables-properties' ||
+        table === 'idna-tables-context' ||
+        table === `${registry}-properties` ||
+        table === `${registry}-context`)
+    )
+      return 'unicode';
+  }
+  return column && bareHexColumns.get(table) === column ? 'bare-hex' : 'decimal';
+}
 
 function matchesCell(
   display: string | undefined,
@@ -80,9 +107,9 @@ export function matchRegistryRecords(
   }
 
   const address = addressMatcher(table.id, column, value, registryId);
-  const bareHex = isBareHexColumn(table.id, column);
-  const valueMatches = valueMatcher(value, bareHex);
-  const valueEquals = valueMatcher(value, bareHex, false);
+  const notation = columnNotation(registryId, table.id, column);
+  const valueMatches = valueMatcher(value, notation);
+  const valueEquals = valueMatcher(value, notation, false);
   const keyless: RegistryRecord[] = [];
   const spans = address ? new Map<RegistryRecord, bigint>() : undefined;
   let hasExact = false;
@@ -106,7 +133,7 @@ export function matchRegistryRecords(
     table.columns
       .filter((name) => name !== column)
       .map((name) => {
-        const equivalent = valueMatcher(value, isBareHexColumn(table.id, name), ranges);
+        const equivalent = valueMatcher(value, columnNotation(registryId, table.id, name), ranges);
         const addressInColumn = addressMatcher(table.id, name, value, registryId);
         let count = 0;
         for (const row of rows) {

@@ -8,10 +8,32 @@ import { valueMatcher } from '@/services/registry/value-matcher.js';
 
 describe('value matcher column context', () => {
   it('retains prefixed hex cells alongside established bare hex cells', () => {
-    const match = valueMatcher('0xC021', true);
+    const match = valueMatcher('0xC021', 'bare-hex');
     expect(match('c021')).toBe(true);
     expect(match('0xc021')).toBe(true);
     expect(match('0xc000-0xc100')).toBe(true);
+  });
+
+  it.each(['003a', '0041', '0060', 'u+0041', '0x41', 'U+000041'])(
+    'distinguishes Unicode containment from exact equality for %s',
+    (point) => {
+      expect(valueMatcher(point, 'unicode')('003A-0060')).toBe(true);
+      expect(valueMatcher(point, 'unicode', false)('003A-0060')).toBe(false);
+    },
+  );
+
+  it.each(['183', '0000183', 'U+018G', '-0', '0x00B7'])(
+    'never compares %s as decimal in a Unicode column',
+    (point) => {
+      expect(valueMatcher(point, 'unicode')('0183')).toBe(false);
+    },
+  );
+
+  it('preserves literal ranges and bare digit behavior outside Unicode', () => {
+    expect(valueMatcher('003a-0060', 'unicode', false)('003A-0060')).toBe(true);
+    expect(valueMatcher('0041', 'bare-hex')('003A-0060')).toBe(false);
+    expect(valueMatcher('U+0041')('65')).toBe(false);
+    expect(valueMatcher('0x0041')('65')).toBe(true);
   });
 });
 

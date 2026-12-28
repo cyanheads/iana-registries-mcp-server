@@ -11,12 +11,15 @@ export type ReferenceType = 'rfc' | 'draft' | 'uri' | 'registry' | 'rfc-errata' 
 
 /** A normalized `<xref>` (or a defining document). */
 export interface Reference {
+  appendix?: string;
   /** Display id: `RFC 9110`, a draft name, a registry id, a URL, a note anchor. */
   id: string;
   /** The label text, kept only when it says more than `id` and `section`. */
   label?: string;
+  page?: string;
   /** The xref's `section` attribute, else the `Section N` / `§N` number in its label. */
   section?: string;
+  table?: string;
   type: ReferenceType;
   /** Resolvable URL: RFC Editor, Datatracker, iana.org, an http(s) URI, or an errata page. */
   url?: string;

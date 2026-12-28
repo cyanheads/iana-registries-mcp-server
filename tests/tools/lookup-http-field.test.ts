@@ -55,6 +55,15 @@ const names = (out: { structured: Record<string, unknown> }) =>
   rows(out).map((field) => field.name);
 
 describe('iana_lookup_http_field: exact name', () => {
+  it('keeps an appendix and its explicit label in both surfaces', async () => {
+    const label = 'RFC 9112, Appendix B.1: HTTP/1.1';
+    const ref = `<xref type="rfc" data="rfc9112" appendix="B.1">${label}</xref>`;
+    boot(fieldsXml(record('MIME-Version', 'permanent', ref)));
+    const out = await call({ name: 'MIME-Version' });
+    expect(rows(out)).toMatchObject([{ references: [{ id: 'RFC 9112', appendix: 'B.1', label }] }]);
+    expect(out.text).toContain(`RFC 9112 (rfc) Appendix B.1 — ${label}`);
+  });
+
   it('returns registry casing, lowercased status, structured type, comments, and references', async () => {
     boot();
     const out = await call({ name: 'cache-status' });

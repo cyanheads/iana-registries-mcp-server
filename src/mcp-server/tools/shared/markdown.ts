@@ -12,14 +12,8 @@
  * @module mcp-server/tools/shared/markdown
  */
 
-/** A reference as `format()` receives it (Zod output: optional keys may hold `undefined`). */
-interface ReferenceView {
-  id: string;
-  label?: string | undefined;
-  section?: string | undefined;
-  type: string;
-  url?: string | undefined;
-}
+import type { z } from '@cyanheads/mcp-ts-core';
+import type { ReferenceSchema } from './schemas.js';
 
 /** A `source` block as `format()` receives it. */
 interface SourceView {
@@ -133,19 +127,22 @@ export function url(href: string): string {
 
 /** One list item per reference. Generic record template pointers use their own URL as the link label. */
 export function referenceLines(
-  references: readonly ReferenceView[],
+  references: readonly z.infer<typeof ReferenceSchema>[],
   indent = '',
   linkTemplateIds = false,
 ): string[] {
   return references.map((ref) => {
     const section = ref.section ? ` §${inline(ref.section)}` : '';
+    const appendix = ref.appendix ? ` Appendix ${inline(ref.appendix)}` : '';
+    const table = ref.table ? ` Table ${inline(ref.table)}` : '';
+    const page = ref.page ? ` Page ${inline(ref.page)}` : '';
     const label = ref.label ? ` — ${inline(ref.label)}` : '';
     const id =
       linkTemplateIds && ref.type === 'uri' && ref.label === 'template' && ref.url === ref.id
         ? url(ref.id)
         : inline(ref.id);
     const link = ref.url && ref.url !== ref.id ? ` ${url(ref.url)}` : '';
-    return `${indent}- ${id} (${ref.type})${section}${label}${link}`;
+    return `${indent}- ${id} (${ref.type})${section}${appendix}${table}${page}${label}${link}`;
   });
 }
 

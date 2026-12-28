@@ -459,6 +459,18 @@ describe('mixed content', () => {
   const description = (inner: string) =>
     only(withRecord(`<value>1</value><description>${inner}</description>`)).fields.description;
 
+  it('keeps the separated RFC sections and draft ids in old exact comparisons', () => {
+    const mixed =
+      '<xref type="rfc" data="rfc1" section="2"/><xref type="draft" data="RFC-doc-01" section="3"/>';
+    const row = only(
+      withRecord(`<spec>${mixed}<xref type="note" data="a"/></spec><spec>Added</spec>`),
+    );
+    const old = 'RFC 1, Section 2, draft-doc-01';
+    expect([row.fields.spec, ...(row.comparisonValues?.spec ?? [])]).toEqual(
+      expect.arrayContaining([old, `${old}[a]`, `${old}[a]\nAdded`]),
+    );
+  });
+
   it('separates independent references without changing artwork, prose separators or labels', () => {
     const rfc = '<xref type="rfc" data="rfc1843"/>';
     const draft = '<xref type="draft" data="RFC-example-01"/>';
@@ -528,6 +540,50 @@ describe('mixed content', () => {
 });
 
 describe('references', () => {
+  it.each([
+    ['appendix="A.5"', 'RFC 9559, Appendix A.5'],
+    ['table="26" label-format="of"', 'Table 26 of RFC 9559'],
+    ['table="7" label-format="bare"', 'Table 7'],
+    ['page="42" label-format="parens"', 'RFC 9559 (Page 42)'],
+    ['appendix="A" label-format="bare"', 'Appendix A'],
+    ['page="5" label-format="bare"', 'Page 5'],
+    ['section="2" label-format="bare"', '2'],
+  ])('renders %s in nested prose, notes and descriptions', (attrs, expected) => {
+    const cite = `<xref type="rfc" data="rfc9559" ${attrs}/>`;
+    const xml = withRecord(
+      `<spec><paragraph><t>${cite}</t></paragraph></spec>`,
+      `<note>${cite}</note><description>${cite}</description>`,
+    );
+    const { root } = parse(xml);
+    expect(root.records[0]?.fields.spec).toBe(expected);
+    expect(root.notes[0]?.text).toBe(expected);
+    expect(root.description).toBe(expected);
+  });
+
+  it('renders normalized draft ids, respects labels, and groups only bare sections', () => {
+    const draft = '<xref type="draft" data="RFC-doc-01"';
+    const row = only(
+      withRecord(
+        `<spec>${draft} section="4.1"/>${draft} section="4.2" label-format="bare"/>${draft} table="7" label-format="bare"/>${draft} page="12">See above</xref></spec>`,
+      ),
+    );
+    expect(row.fields.spec).toBe('draft-doc-01, Sections 4.1, 4.2, Table 7, See above');
+    expect(row.fieldReferences).toMatchObject([
+      { section: '4.1' },
+      { section: '4.2' },
+      { table: '7' },
+      { page: '12', label: 'See above' },
+    ]);
+  });
+
+  it.each(['page', 'appendix', 'table'])('scrubs %s before rendering and indexing', (key) => {
+    const row = only(
+      withRecord(`<value><xref type="rfc" data="rfc123" ${key}="person@example.org"/></value>`),
+    );
+    expect(row.fieldReferences).toMatchObject([{ [key]: '[email removed]' }]);
+    expect(JSON.stringify(row)).not.toContain('person@example.org');
+  });
+
   it('keeps field references separate from direct references, including those inside artwork', () => {
     const record = only(
       withRecord(
